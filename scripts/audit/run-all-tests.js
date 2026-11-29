@@ -34,6 +34,9 @@ const MANIFEST = [
     'test-bs-calendar.js',
     // date-range filters: BS month ranges, empty = all, statements see history
     'test-date-filters.js',
+    // receivables/payables ageing: bucket boundaries, FIFO settlement,
+    // ledger tie-out, drill-down and the workbook
+    'test-ageing.js',
     // money & accounting
     'test-accounting-logic.js',
     'test-money-precision.js',

@@ -61,6 +61,9 @@ contextBridge.exposeInMainWorld('api', {
     getDayBook: (opts) => ipcRenderer.invoke('db:reports:daybook', opts),
     getReceivables: () => ipcRenderer.invoke('db:reports:receivables'),
     getPayables: () => ipcRenderer.invoke('db:reports:payables'),
+    getAgeingReport: (opts) => ipcRenderer.invoke('db:reports:ageing', opts),
+    getAgeingPartyDetail: (opts) => ipcRenderer.invoke('db:reports:ageing-party', opts),
+    getProfitLossHeadDetail: (opts) => ipcRenderer.invoke('db:reports:profit-loss-head', opts),
     getPurchaseVsSales: (opts) => ipcRenderer.invoke('db:reports:purchase-vs-sales', opts),
     getPurchaseVsSalesHTML: (opts) => ipcRenderer.invoke('db:reports:purchase-vs-sales-html', opts),
     getSalesRegister: (opts) => ipcRenderer.invoke('db:reports:sales-register', opts),
@@ -315,6 +318,7 @@ contextBridge.exposeInMainWorld('api', {
     // Export to Daily Account Pro Excel
     exportDailyAccount: (opts) => ipcRenderer.invoke('export:daily-account', opts),
     exportStockStatement: (opts) => ipcRenderer.invoke('export:stock-statement', opts),
+    exportAgeing: (opts) => ipcRenderer.invoke('export:ageing', opts),
     exportPurchaseVsSales: (opts) => ipcRenderer.invoke('export:purchase-vs-sales', opts),
 
     // Import from Dairy Account Pro Excel (filePath optional — shows a picker when omitted)

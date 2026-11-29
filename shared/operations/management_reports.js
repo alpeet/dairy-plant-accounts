@@ -712,5 +712,10 @@ function getManagementReport(db, opts = {}) {
 
 module.exports = {
     EXPENSE_CATEGORIES, normalizeExpenseCategory,
-    getExpenseAnalysis, getBoardReport, getManagementReport
+    getExpenseAnalysis, getBoardReport, getManagementReport,
+    // The normalised expense rows behind the analysis and the P&L. Exported so
+    // the P&L's per-head drill-down reads the same rows instead of rebuilding
+    // the classification (a second classifier is how two screens start to
+    // disagree about the same rupee).
+    getExpenseRows: _expenseRows
 };

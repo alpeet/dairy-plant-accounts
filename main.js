@@ -659,6 +659,14 @@ authHandle('export:stock-statement', async (event, opts = {}) => {
     return exportStockStatementExcel(db, savePath, opts || {});
 });
 
+// Ageing workbook — same engine as the on-screen ageing report.
+authHandle('export:ageing', async (event, opts = {}) => {
+    if (!db) return { success: false, error: 'Database not ready' };
+    const { exportAgeingExcel } = require('./shared/export-ageing');
+    const savePath = (opts && opts.outputPath) || path.join(getDbDir(), 'Ageing_Export.xlsx');
+    return exportAgeingExcel(db, savePath, opts || {});
+});
+
 // Monthly Report workbook — the SAME engine the on-screen report uses, so the
 // export and the app always agree.
 authHandle('export:monthly-report', async (event, opts = {}) => {
@@ -842,6 +850,20 @@ authHandle('db:reports:receivables', async () => {
 
 authHandle('db:reports:payables', async () => {
     return safeRun(() => ops.getPayables(db));
+});
+
+// Receivables / Payables Ageing — 0–15 / 16–30 / 31–60 / 60+ days per party.
+authHandle('db:reports:ageing', async (event, params) => {
+    return safeRun(() => ops.getAgeingReport(db, params || {}));
+});
+
+authHandle('db:reports:ageing-party', async (event, params) => {
+    return safeRun(() => ops.getAgeingPartyDetail(db, params || {}));
+});
+
+// Profit & Loss head drill-down — the documents behind one income/expense line.
+authHandle('db:reports:profit-loss-head', async (event, params) => {
+    return safeRun(() => ops.getProfitLossHeadDetail(db, params || {}));
 });
 
 // --- Farmer Bulk Payment ---

@@ -1128,6 +1128,20 @@ app.post('/api/reports/payables', (req, res) => {
     res.json(safeRun(() => ops.getPayables(db)));
 });
 
+// Ageing — 0–15 / 16–30 / 31–60 / 60+ days per party, and one party's documents.
+app.post('/api/reports/ageing', (req, res) => {
+    res.json(safeRun(() => ops.getAgeingReport(db, req.body || {})));
+});
+
+app.post('/api/reports/ageing/party', (req, res) => {
+    res.json(safeRun(() => ops.getAgeingPartyDetail(db, req.body || {})));
+});
+
+// Profit & Loss head drill-down — the documents behind one income/expense line.
+app.post('/api/reports/profit-loss-head', (req, res) => {
+    res.json(safeRun(() => ops.getProfitLossHeadDetail(db, req.body || {})));
+});
+
 // ──────────────────────────────────────────────────────────────
 // Financial Reports — Profit/Loss, Stock Statement
 // ──────────────────────────────────────────────────────────────
@@ -2285,6 +2299,29 @@ app.post('/api/excel/sync', requireRole('admin'), (req, res) => {
             data: result,
             error: result.error || (result.failed && result.failed.length ? `Failed: ${result.failed.join(', ')}` : undefined)
         });
+    } catch (err) {
+        res.json({ success: false, error: err.message });
+    }
+});
+
+// POST /api/export/ageing — receivables/payables ageing workbook.
+app.post('/api/export/ageing', requireAuth, (req, res) => {
+    try {
+        const { exportAgeingExcel } = require('./shared/export-ageing');
+        const outputPath = path.join(dbDir, 'Ageing_Export.xlsx');
+        const result = exportAgeingExcel(db, outputPath, req.body || {});
+        if (result.success) {
+            res.download(result.filePath, 'Ageing_Export.xlsx', (err) => {
+                if (err) {
+                    console.error('Ageing export download error:', err.message);
+                    if (!res.headersSent) {
+                        res.json({ success: false, error: 'Download failed: ' + err.message });
+                    }
+                }
+            });
+        } else {
+            res.json(result);
+        }
     } catch (err) {
         res.json({ success: false, error: err.message });
     }

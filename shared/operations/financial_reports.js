@@ -643,9 +643,200 @@ function getEnhancedDaybook(db, { from_date, to_date } = {}) {
     };
 }
 
+/**
+ * Profit & Loss — drill-down for one income or expense head.
+ * =========================================================
+ * The P&L screen shows heads (Sales, Other Income, Rent, Salary, Other
+ * Expenses, Petty Cash, Vehicle, Milk Collection, Purchases). This returns the
+ * documents behind ONE head for the same period, so the operator can expand a
+ * line instead of guessing what is inside it.
+ *
+ * Sources:
+ *   · expenses come from `getExpenseRows()` — the very rows the Expense
+ *     Analysis and the P&L classification already use, so a category can never
+ *     mean two different things on two screens;
+ *   · Sales and Other Income come from their own registers;
+ *   · recognised advance rent is added as its own row (it is a month-by-month
+ *     recognition, not a payment, and must appear as such in Rent's detail).
+ *
+ * `total` is the head's figure on the P&L and `rows_total` is what the detail
+ * adds to. They differ only where the P&L carries an adjustment with no
+ * document of its own (e.g. an office expense that exists solely as a bank
+ * row); the difference is reported, never hidden, so the two always reconcile.
+ *
+ * @param {object} db
+ * @param {object} opts - { head, from_date, to_date }
+ * @returns {object} { head, label, kind, from_date, to_date, total, rows,
+ *                     rows_total, difference, notes }
+ */
+const PL_HEADS = {
+    sales: { kind: 'income', label: 'Sales', key: d => d && d.income.total_sales },
+    other_income: { kind: 'income', label: 'Other Income', key: d => d && d.income.total_other_income },
+    milk_collection: { kind: 'expense', label: 'Milk Collection', key: d => d && d.expenses.milk_collection.total },
+    purchases: { kind: 'expense', label: 'Purchases (non-milk)', key: d => d && d.expenses.purchases.total },
+    rent: { kind: 'expense', label: 'Rent', key: d => d && d.expenses.rent.total },
+    salary: { kind: 'expense', label: 'Salary', key: d => d && d.expenses.salary.total },
+    other_expenses: { kind: 'expense', label: 'Other Expenses', key: d => d && d.expenses.other_expenses.total },
+    petty_cash: { kind: 'expense', label: 'Petty Cash', key: d => d && d.expenses.petty_cash.total },
+    vehicle_expenses: { kind: 'expense', label: 'Vehicle Expenses', key: d => d && d.expenses.vehicle_expenses.total }
+};
+
+function getProfitLossHeadDetail(db, { head, from_date, to_date } = {}) {
+    const spec = PL_HEADS[head];
+    if (!spec) throw new Error('Unknown Profit & Loss head: ' + head);
+
+    const pnl = getProfitLoss(db, { from_date, to_date });
+    const from = pnl.from_date;
+    const to = pnl.to_date;
+    const total = round2(spec.key(pnl) || 0);
+    const rows = [];
+    const notes = [];
+
+    if (head === 'sales') {
+        const dateExpr = require('./accounting_dates').acctDateExpr(db, 'sales', 's');
+        for (const r of db.prepare(`
+            SELECT s.id, s.invoice_no, ${dateExpr} AS date, s.grand_total, s.paid_amount,
+                   s.payment_mode, s.status, p.name AS party_name
+              FROM sales s LEFT JOIN parties p ON p.id = s.party_id
+             WHERE ${dateExpr} >= ? AND ${dateExpr} <= ?
+             ORDER BY s.date, s.id`).all(from, to)) {
+            rows.push({
+                date: r.date, reference: r.invoice_no, party: r.party_name || '',
+                description: `${r.payment_mode || ''} · ${r.status || ''}`.trim(),
+                amount: round2(r.grand_total),
+                paid: round2(r.paid_amount),
+                source: 'sales', id: r.id
+            });
+        }
+    } else if (head === 'other_income') {
+        const incomeSql = `UPPER(TRIM(COALESCE(category, ''))) IN ('INCOME', 'OTHER INCOME', 'RENT RECEIVED', 'RENT INCOME', 'INTEREST RECEIVED')`;
+        const dateExpr = require('./accounting_dates').acctDateExpr(db, 'other_expenses', 'oe');
+        for (const r of db.prepare(`
+            SELECT oe.id, ${dateExpr} AS date, oe.category, oe.expense_head, oe.description,
+                   oe.amount, oe.paid_to
+              FROM other_expenses oe
+             WHERE ${dateExpr} >= ? AND ${dateExpr} <= ? AND (${incomeSql})
+             ORDER BY oe.date, oe.id`).all(from, to)) {
+            rows.push({
+                date: r.date, reference: r.expense_head || r.category || '',
+                party: r.paid_to || '', description: r.description || r.category || '',
+                amount: round2(r.amount), source: 'other_expenses', id: r.id
+            });
+        }
+    } else if (head === 'petty_cash') {
+        // Built from the register itself, so every exclusion the P&L applies
+        // (advance rows, supplier settlements and payroll copies already counted
+        // in another module) is applied row for row — the expanded list then
+        // adds up exactly to the printed line.
+        const management = require('./management_reports');
+        // No table alias: PETTY_DUPLICATE_SQL is written against `petty_cash`.
+        const sql = `SELECT id, date, expense_head, description, amount,
+                            paid_to, payment_mode, voucher_no
+                       FROM petty_cash
+                      WHERE date >= ? AND date <= ?
+                        AND UPPER(TRIM(COALESCE(expense_head, ''))) != 'ADVANCE'
+                        AND NOT ${accounting.PETTY_DUPLICATE_SQL}`;
+        for (const r of db.prepare(sql).all(from, to)) {
+            const category = management.normalizeExpenseCategory(r);
+            if (category === 'Rent') continue;   // rent has its own head
+            rows.push({
+                date: r.date, reference: r.voucher_no || '',
+                party: r.paid_to || '',
+                description: r.description || r.expense_head || '',
+                category, method: r.payment_mode || '',
+                amount: round2(r.amount), source: 'petty_cash', id: r.id
+            });
+        }
+    } else {
+        const management = require('./management_reports');
+        const allRows = management.getExpenseRows(db, from, to);
+
+        // Split COGS by the register the row came from, not by its expense
+        // category: the P&L's milk bucket is "collections + unlinked milk
+        // lines" and its purchase bucket is "bills less their milk portion",
+        // and only the source tells those apart. A category guess would put a
+        // milk-named purchase bill on the wrong line.
+        const filters = {
+            milk_collection: r => r.kind === 'cogs' && (r.source === 'milk_collections' || r.source === 'purchase_items'),
+            purchases: r => r.kind === 'cogs' && r.source === 'purchases',
+            rent: r => r.category === 'Rent',
+            salary: r => r.source === 'salary_records',
+            other_expenses: r => r.source === 'other_expenses' && r.category !== 'Rent',
+            vehicle_expenses: r => r.source === 'vehicle_expenses'
+        };
+        const match = filters[head] || (() => false);
+        for (const r of allRows.filter(match)) {
+            rows.push({
+                date: r.date, reference: '', party: r.party || '',
+                description: r.particular || r.category || '',
+                category: r.category, method: r.method || '',
+                amount: round2(r.amount), source: r.source, id: r.id
+            });
+        }
+
+        // Recognised advance rent is an expense of the month it covers, not of
+        // the day it was paid, so it is listed as its own recognised row.
+        if (head === 'rent') {
+            try {
+                const prepaid = require('./prepaid_rent');
+                for (const rec of prepaid.listRecords(db)) {
+                    const recognised = prepaid.recognizeRecord(rec, from, to);
+                    const amount = round2(recognised.period_expense || 0);
+                    if (!(amount > 0.005)) continue;
+                    rows.push({
+                        date: rec.start_month || rec.payment_date,
+                        reference: 'PREPAID',
+                        party: rec.party_name || '',
+                        description: `Advance rent recognised — ${rec.name}`,
+                        category: 'Rent', method: 'prepaid',
+                        amount, source: 'prepaid_expenses', id: rec.id
+                    });
+                }
+            } catch (e) { /* prepaid module absent */ }
+        }
+    }
+
+    rows.sort((a, b) => String(a.date).localeCompare(String(b.date)) || b.amount - a.amount);
+    const rowsTotal = round2(rows.reduce((s, r) => s + r.amount, 0));
+
+    // Anything the head carries that the detail cannot document is stated, not
+    // absorbed into a row: a difference here is a real question for the books.
+    const difference = round2(total - rowsTotal);
+    if (Math.abs(difference) > 0.005) {
+        // A positive difference is money in the head with no listed document; a
+        // negative one is a listed row the head deliberately excludes (a
+        // duplicate voucher already counted elsewhere). Both are stated, so the
+        // expanded total always reconciles with the printed line.
+        notes.push({
+            label: difference > 0
+                ? (head === 'rent'
+                    ? 'Rent recognised elsewhere in the registers (no single voucher)'
+                    : 'Included in this head without a separate document')
+                : 'Listed rows already counted elsewhere (duplicate voucher) — excluded from this head',
+            amount: difference
+        });
+    }
+
+    return {
+        head,
+        label: spec.label,
+        kind: spec.kind,
+        from_date: from,
+        to_date: to,
+        total,
+        rows,
+        count: rows.length,
+        rows_total: rowsTotal,
+        difference,
+        notes
+    };
+}
+
 module.exports = {
     getProfitLoss,
     getProfitLossByMonth,
     getStockStatement,
-    getEnhancedDaybook
+    getEnhancedDaybook,
+    getProfitLossHeadDetail,
+    PL_HEADS
 };

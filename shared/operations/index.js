@@ -99,7 +99,10 @@ const { getTableInfo } = require('./table_info');
 const { sendEmail, getSmtpSettings, isValidEmail } = require('./email');
 
 // ── Financial Reports ──
-const { getProfitLoss, getProfitLossByMonth, getStockStatement, getEnhancedDaybook } = require('./financial_reports');
+const { getProfitLoss, getProfitLossByMonth, getStockStatement, getEnhancedDaybook, getProfitLossHeadDetail } = require('./financial_reports');
+
+// ── Receivables / Payables Ageing — 0–15 / 16–30 / 31–60 / 60+ buckets per party
+const ageing = require('./ageing');
 
 // ── Monthly Report — period activity + per-month closing balances, income and
 // expense heads, and the reconciliation checks behind every figure.
@@ -273,7 +276,14 @@ module.exports = {
 
     // Financial Reports
     getProfitLoss, getProfitLossByMonth, getStockStatement, getEnhancedDaybook,
+    // P&L per-head drill-down (the documents behind one income/expense line)
+    getProfitLossHeadDetail,
     getCompanyLedger,
+
+    // Receivables / Payables Ageing — buckets, party Dr/Cr and drill-down
+    getAgeingReport: ageing.getAgeingReport,
+    getAgeingPartyDetail: ageing.getAgeingPartyDetail,
+    AGEING_BUCKETS: ageing.AGEING_BUCKETS,
 
     // Monthly Report (BS range / month) + prepaid expenses
     getMonthlyReport: monthlyReport.getMonthlyReport,

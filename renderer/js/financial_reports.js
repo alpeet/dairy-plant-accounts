@@ -7,11 +7,98 @@
 
 let _finLastData = {};
 
+// ── Profit & Loss head drill-down ────────────────────────────────────────────
+// Every income/expense head on the statement can be expanded into the documents
+// behind it. The documents come from getProfitLossHeadDetail() — the same rows the
+// Expense Analysis classifies — so an expanded line always explains the figure
+// printed next to it. Cached per head for the period on screen.
+const _plHeadCache = {};
+
+function plHeadRow(head, label, amount, colour) {
+    return `
+                        <tr class="mr-line" onclick="plToggleHead('${head}')" title="Click to see the documents behind this line">
+                            <td><span class="mr-line-open">🔍</span> ${label}</td>
+                            <td class="text-right" style="color:${colour || 'inherit'};font-weight:600">${formatCurrency(amount)}</td>
+                        </tr>
+                        <tr id="plHead-${head}" data-open="0" style="display:none">
+                            <td colspan="2" style="background:#f8fafc;padding:0 10px"></td>
+                        </tr>`;
+}
+
+function plHeadCacheKey(head) {
+    const d = _finLastData.profitLoss;
+    return `${head}|${d ? d.from_date : ''}|${d ? d.to_date : ''}`;
+}
+
+function plToggleHead(head) {
+    const row = document.getElementById('plHead-' + head);
+    if (!row) return;
+    if (row.dataset.open === '1') {
+        row.dataset.open = '0';
+        row.style.display = 'none';
+        return;
+    }
+    row.dataset.open = '1';
+    row.style.display = '';
+    const cell = row.querySelector('td');
+
+    const key = plHeadCacheKey(head);
+    if (_plHeadCache[key]) { cell.innerHTML = _plHeadCache[key]; return; }
+
+    cell.innerHTML = '<div style="padding:8px 0;color:var(--text-light)">⏳ Loading documents…</div>';
+    const d = _finLastData.profitLoss || {};
+    window.api.getProfitLossHeadDetail({ head, from_date: d.from_date, to_date: d.to_date })
+        .then(res => {
+            if (!res.success) {
+                cell.innerHTML = `<div style="padding:8px 0;color:var(--danger)">${escapeHtml(res.error || 'Failed to load')}</div>`;
+                return;
+            }
+            const html = plHeadDetailHtml(res.data);
+            _plHeadCache[key] = html;
+            cell.innerHTML = html;
+        });
+}
+
+function plHeadDetailHtml(detail) {
+    const rows = detail.rows || [];
+    const notes = detail.notes || [];
+    if (!rows.length && !notes.length) {
+        return '<div style="padding:8px 0;color:var(--text-light)">No documents in this period.</div>';
+    }
+    return `
+        <div style="padding:6px 0">
+            <table style="margin:0;font-size:12px">
+                <thead><tr>
+                    <th>Date</th><th>Party / Source</th><th>Particulars</th><th class="text-right">Amount</th>
+                </tr></thead>
+                <tbody>
+                    ${rows.map(r => `<tr>
+                        <td>${formatDate(r.date)}</td>
+                        <td>${escapeHtml(r.party || r.category || r.source || '-')}</td>
+                        <td>${escapeHtml(r.description || '')}${r.reference ? ` <span style="color:var(--text-light)">(${escapeHtml(r.reference)})</span>` : ''}</td>
+                        <td class="text-right">${formatCurrency(r.amount)}</td>
+                    </tr>`).join('')}
+                    ${notes.map(n => `<tr style="color:var(--text-light)">
+                        <td>—</td><td colspan="2"><em>${escapeHtml(n.label)}</em></td>
+                        <td class="text-right">${formatCurrency(n.amount)}</td>
+                    </tr>`).join('')}
+                </tbody>
+                <tfoot><tr>
+                    <td colspan="3"><strong>${rows.length} document${rows.length === 1 ? '' : 's'} · head total</strong></td>
+                    <td class="text-right"><strong>${formatCurrency(detail.total)}</strong></td>
+                </tr></tfoot>
+            </table>
+        </div>`;
+}
+
+
 // ============================================================
 // Profit & Loss Statement
 // ============================================================
 async function showProfitLoss(preloadedData = null) {
     const container = document.getElementById('page-profit-loss');
+    // A new period means new documents: drop the expanded-head cache.
+    for (const k of Object.keys(_plHeadCache)) delete _plHeadCache[k];
     // Store preloaded data first so the filter bar reflects the range just applied
     if (preloadedData) _finLastData.profitLoss = preloadedData;
     const preset = _finLastData.profitLoss
@@ -90,8 +177,8 @@ async function showProfitLoss(preloadedData = null) {
                 <table>
                     <thead><tr><th>${rl('Source', 'स्रोत')}</th><th class="text-right">${rlt('amount')}</th></tr></thead>
                     <tbody>
-                        <tr><td>${rl('Sales', 'बिक्री')} (${data.sales_count || 0} ${rl('invoices', 'बिल')})</td><td class="text-right" style="color:var(--accent);font-weight:600">${formatCurrency(data.income.total_sales)}</td></tr>
-                        ${data.income.total_other_income ? `<tr><td>${rl('Other Income', 'अन्य आमदानी')}</td><td class="text-right" style="color:var(--accent)">${formatCurrency(data.income.total_other_income)}</td></tr>` : ''}
+                        ${plHeadRow('sales', `${rl('Sales', 'बिक्री')} (${data.sales_count || 0} ${rl('invoices', 'बिल')})`, data.income.total_sales, 'var(--accent)')}
+                        ${data.income.total_other_income ? plHeadRow('other_income', rl('Other Income', 'अन्य आमदानी'), data.income.total_other_income, 'var(--accent)') : ''}
                         <tr style="background:var(--bg);font-weight:700"><td>${rlt('total_income')}</td><td class="text-right">${formatCurrency(data.income.total_income)}</td></tr>
                     </tbody>
                 </table>
@@ -101,14 +188,14 @@ async function showProfitLoss(preloadedData = null) {
                 <table>
                     <thead><tr><th>${rl('Category', 'श्रेणी')}</th><th class="text-right">${rlt('amount')}</th></tr></thead>
                     <tbody>
-                        <tr><td>🥛 ${rl('Milk Purchase — Milk Collection', 'दूध खरिद — दूध सङ्कलन')} (${data.milk_collection_count || 0})</td><td class="text-right">${formatCurrency(data.expenses.milk_collection.total)}</td></tr>
-                        <tr><td>📦 ${rl('Purchases (non-milk)', 'खरिद (दूध बाहेक)')}${data.milk_cost_basis && data.milk_cost_basis.linked_milk_in_purchases ? `<br><span style="font-size:11px;color:var(--text-light)">${formatCurrency(data.milk_cost_basis.linked_milk_in_purchases)} ${rl('of milk already on the bills above is excluded — counted once', 'माथिको बिलमा पहिले नै रहेको दूध बाहेक — एकपटक मात्र गणना')}</span>` : ''}</td><td class="text-right">${formatCurrency(data.expenses.purchases.total)}</td></tr>
+                        ${plHeadRow('milk_collection', `🥛 ${rl('Milk Purchase — Milk Collection', 'दूध खरिद — दूध सङ्कलन')} (${data.milk_collection_count || 0})`, data.expenses.milk_collection.total)}
+                        ${plHeadRow('purchases', `📦 ${rl('Purchases (non-milk)', 'खरिद (दूध बाहेक)')}${data.milk_cost_basis && data.milk_cost_basis.linked_milk_in_purchases ? `<br><span style="font-size:11px;color:var(--text-light)">${formatCurrency(data.milk_cost_basis.linked_milk_in_purchases)} ${rl('of milk already on the bills above is excluded — counted once', 'माथिको बिलमा पहिले नै रहेको दूध बाहेक — एकपटक मात्र गणना')}</span>` : ''}`, data.expenses.purchases.total)}
                         <tr style="background:var(--bg);font-weight:600"><td>${rlt('cogs')}</td><td class="text-right">${formatCurrency(data.cogs || 0)}</td></tr>
-                        <tr><td>🏠 ${rl('Rent', 'भाडा')}</td><td class="text-right">${formatCurrency(data.expenses.rent ? data.expenses.rent.total : 0)}</td></tr>
-                        <tr><td>👷 ${rlt('salary')}</td><td class="text-right">${formatCurrency(data.expenses.salary.total)}</td></tr>
-                        <tr><td>📋 ${rl('Other Expenses', 'अन्य खर्च')}</td><td class="text-right">${formatCurrency(data.expenses.other_expenses.total)}</td></tr>
-                        <tr><td>💰 ${rlt('petty_cash')}</td><td class="text-right">${formatCurrency(data.expenses.petty_cash.total)}</td></tr>
-                        <tr><td>🚛 ${rlt('vehicle_expenses')}</td><td class="text-right">${formatCurrency(data.expenses.vehicle_expenses.total)}</td></tr>
+                        ${plHeadRow('rent', `🏠 ${rl('Rent', 'भाडा')}`, data.expenses.rent ? data.expenses.rent.total : 0)}
+                        ${plHeadRow('salary', `👷 ${rlt('salary')}`, data.expenses.salary.total)}
+                        ${plHeadRow('other_expenses', `📋 ${rl('Other Expenses', 'अन्य खर्च')}`, data.expenses.other_expenses.total)}
+                        ${plHeadRow('petty_cash', `💰 ${rlt('petty_cash')}`, data.expenses.petty_cash.total)}
+                        ${plHeadRow('vehicle_expenses', `🚛 ${rlt('vehicle_expenses')}`, data.expenses.vehicle_expenses.total)}
                         ${data.expenses.bank_expenses && data.expenses.bank_expenses.total ? `<tr><td>🏦 ${rlt('office_expenses')} ${rl('(paid from bank)', '(बैंकबाट तिरिएको)')}</td><td class="text-right">${formatCurrency(data.expenses.bank_expenses.total)}</td></tr>` : ''}
                         <tr style="background:var(--bg);font-weight:600"><td>${rlt('operating_expenses')}</td><td class="text-right">${formatCurrency(data.operating_expenses || 0)}</td></tr>
                         <tr style="background:var(--bg);font-weight:700"><td>${rlt('total_expenses')}</td><td class="text-right">${formatCurrency(data.expenses.total_expenses)}</td></tr>
@@ -2492,6 +2579,7 @@ async function submitPaymentEntry() {
 // Globals
 window.renderFinancialReports = renderFinancialReports;
 window.showProfitLoss = showProfitLoss;
+window.plToggleHead = plToggleHead;
 window.applyProfitLoss = applyProfitLoss;
 window.printProfitLoss = printProfitLoss;
 window.loadProfitLossMonthly = loadProfitLossMonthly;

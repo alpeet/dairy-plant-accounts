@@ -26,6 +26,10 @@ async function renderReports() {
                 <span class="label">💰 Outstanding</span>
                 <span class="value" style="font-size:16px">View Details →</span>
             </div>
+            <div class="summary-card card-danger" style="cursor:pointer" onclick="navigateTo('ageing')">
+                <span class="label">📅 Ageing (0–15 / 16–30 / 31–60 / 60+)</span>
+                <span class="value" style="font-size:16px">Receivable &amp; Payable →</span>
+            </div>
             <div class="summary-card card-primary" style="cursor:pointer" onclick="showSalesRegister()">
                 <span class="label">📋 Sales Register</span>
                 <span class="value" style="font-size:16px">Detailed →</span>

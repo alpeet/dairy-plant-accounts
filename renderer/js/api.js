@@ -181,6 +181,44 @@ if (typeof location !== 'undefined' && location.protocol === 'file:') {
         getFarmerStatement: (opts) => apiPost('/reports/farmer-statement', opts || {}),
         getReceivables: () => apiPost('/reports/receivables'),
         getPayables: () => apiPost('/reports/payables'),
+
+        // Receivables / Payables Ageing — buckets per party, plus drill-down
+        getAgeingReport: (opts) => apiPost('/reports/ageing', opts || {}),
+        getAgeingPartyDetail: (opts) => apiPost('/reports/ageing/party', opts || {}),
+        exportAgeing: async (opts) => {
+            try {
+                const headers = { 'Content-Type': 'application/json' };
+                try {
+                    const token = localStorage.getItem('auth_token') || sessionStorage.getItem('auth_token');
+                    if (token) headers['Authorization'] = 'Bearer ' + token;
+                } catch (e) { /* storage unavailable */ }
+                const body = opts || {};
+                const response = await fetch('/api/export/ageing', {
+                    method: 'POST',
+                    headers,
+                    credentials: 'include',
+                    body: JSON.stringify(body)
+                });
+                if (!response.ok) {
+                    return { success: false, error: 'Export failed (HTTP ' + response.status + ')' };
+                }
+                const fileName = `Ageing_${body.as_of_date || 'today'}.xlsx`;
+                const blob = await response.blob();
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = fileName;
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                URL.revokeObjectURL(url);
+                return { success: true, filePath: fileName };
+            } catch (err) {
+                return { success: false, error: err.message };
+            }
+        },
+        // The documents behind one Profit & Loss head (expand a P&L line)
+        getProfitLossHeadDetail: (opts) => apiPost('/reports/profit-loss-head', opts || {}),
         getSalesRegister: (opts) => apiPost('/reports/sales-register', opts || {}),
         getPurchaseRegister: (opts) => apiPost('/reports/purchase-register', opts || {}),
         getProfitLoss: (opts) => apiPost('/reports/profit-loss', opts || {}),
