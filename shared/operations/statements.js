@@ -481,8 +481,11 @@ function getPartyStatement(db, { party_id, from_date, to_date, transaction_type,
             CASE 
                 WHEN le.reference_type = 'sale' THEN COALESCE((SELECT invoice_no FROM sales WHERE id = le.reference_id), CASE WHEN typeof(le.reference_id) = 'text' THEN le.reference_id END)
                 WHEN le.reference_type = 'purchase' THEN COALESCE((SELECT bill_no FROM purchases WHERE id = le.reference_id), CASE WHEN typeof(le.reference_id) = 'text' THEN le.reference_id END)
-                WHEN le.reference_type = 'payment_received' THEN 'RCPT-' || le.reference_id
-                WHEN le.reference_type = 'payment_made' THEN 'PMT-' || le.reference_id
+                -- Imported receipts (workbook Party_Ledger) carry reference_id 0:
+                -- 'RCPT-0' is not a reference number, so print nothing instead of
+                -- inventing one. Their description still names the collection.
+                WHEN le.reference_type = 'payment_received' AND CAST(COALESCE(le.reference_id, 0) AS INTEGER) > 0 THEN 'RCPT-' || le.reference_id
+                WHEN le.reference_type = 'payment_made' AND CAST(COALESCE(le.reference_id, 0) AS INTEGER) > 0 THEN 'PMT-' || le.reference_id
                 WHEN le.reference_type = 'milk_collection' THEN (SELECT collection_no FROM milk_collections WHERE id = le.reference_id)
                 ELSE ''
             END as reference_no,

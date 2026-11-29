@@ -50,7 +50,11 @@ async function showPartyStatement(type = '') {
     const partyType = type || document.getElementById('stType')?.value || '';
     const [partiesResult, preset] = await Promise.all([
         window.api.getParties(partyType ? { type: partyType } : {}),
-        Promise.resolve(getDatePreset('this_month'))
+        // Default to the whole book: a party's collections, advances and
+        // settlements are spread over many months, so opening on the running
+        // month hid every historical receipt (and looked like the collection
+        // was missing). The period is printed on the statement itself.
+        Promise.resolve(getDatePreset('all'))
     ]);
     const parties = partiesResult.success ? partiesResult.data : [];
 
@@ -91,11 +95,11 @@ async function showPartyStatement(type = '') {
             </div>
             <div class="form-group">
                 <label>${rlt('from')} (BS)</label>
-                <input type="date" class="form-control" id="stFrom" value="${fromVal}">
+                <input type="date" class="form-control" id="stFrom" data-no-default="1" placeholder="2083-05-01" value="${fromVal}">
             </div>
             <div class="form-group">
                 <label>${rlt('to')} (BS)</label>
-                <input type="date" class="form-control" id="stTo" value="${toVal}">
+                <input type="date" class="form-control" id="stTo" data-no-default="1" placeholder="2083-12-32" value="${toVal}">
             </div>
             <div class="form-group">
                 <label>${rl('Transaction Type', 'कारोबारको प्रकार')}</label>
@@ -210,9 +214,14 @@ async function generateStatement() {
 
     if (!partyId) { showToast('Please select a party', 'warning'); return; }
 
+    // A Gregorian date from a native widget, an impossible BS day or a
+    // reversed range is reported here instead of being silently forgotten.
+    const range = normalizeFilterRange(from, to);
+    if (range.error) { showToast(range.error, 'error'); return; }
+
     pendingStatementRequest = true;
     const result = await window.api.getPartyStatement({
-        party_id: parseInt(partyId), from_date: from, to_date: to,
+        party_id: parseInt(partyId), from_date: range.from, to_date: range.to,
         transaction_type: document.getElementById('stTxnType')?.value || undefined,
         source: document.getElementById('stSource')?.value || undefined,
         reference: document.getElementById('stRef')?.value || undefined,

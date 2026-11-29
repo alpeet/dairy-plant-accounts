@@ -154,8 +154,12 @@ function deleteCashCollection(db, id, userId = null) {
 }
 
 function getDailyCashCollection(db, { from_date, to_date } = {}) {
-    const from = from_date || todayBSDate();
-    const to = to_date || from;
+    // An empty bound means "no filter" — the contract every register and
+    // preset bar follows (see getDatePreset('all')). Treating an empty bound as
+    // "today" made the All preset report a single empty day for a book with
+    // months of cash history, which read as "the date filter is ignored".
+    const from = from_date || '0000-00-00';
+    const to = to_date || '9999-12-31';
 
     // Total sales for the day — this is the EXPECTED money for the day
     // (expected vs actually-received), taken from the sales records themselves.
@@ -340,8 +344,8 @@ function getDailyCashCollection(db, { from_date, to_date } = {}) {
         expected_amount: total_sales,
         cash_received,
         difference: r2(total_sales - cash_received),
-        from_date: from,
-        to_date: to
+        from_date: from_date || '',
+        to_date: to_date || ''
     };
 }
 

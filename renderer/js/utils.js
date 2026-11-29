@@ -568,3 +568,117 @@ function pageFilterReset(pageId, defaults = {}) {
 
 // Test hook (sandboxed unit tests) — never used by the app UI.
 if (typeof window !== 'undefined') window._pageFilters = _pageFilters;
+
+/**
+ * Normalise a From/To pair coming from a filter bar before it is queried.
+ *
+ * Every stored date in this app is a Bikram Sambat string, but a filter input
+ * can hand us three different things:
+ *   - a BS date (2083-05-01)                → used as-is
+ *   - an empty value                        → no bound ("all")
+ *   - a Gregorian date (2026-08-17)         → converted to BS
+ *
+ * The last case is what made a Bhadra selection show the running month: a
+ * native date widget yields an AD year, "2026-…" never matches a "2083-…" row,
+ * and the screen fell back to whatever it had before. Silently querying that
+ * impossible range is worse than saying so, so an unusable value is reported
+ * instead of being dropped.
+ *
+ * Returns { from, to } (normalised, lower bound first) or { error }.
+ */
+function normalizeFilterRange(from, to) {
+    const todayBS = (typeof getTodayBS === 'function') ? getTodayBS() : '';
+    const todayYear = parseInt(String(todayBS).slice(0, 4), 10) || 0;
+
+    // Both calendars write YYYY-MM-DD and their year ranges overlap, so a year
+    // alone cannot say which one a value came from. A BS date on this book sits
+    // within a year of today's BS year; an AD date handed over by a native
+    // widget is ~57 years off and converts back to a date in that window.
+    const asBS = (raw) => {
+        const v = String(raw == null ? '' : raw).trim();
+        if (!v) return '';
+        const m = v.match(/^(\d{4})[\/-](\d{1,2})[\/-](\d{1,2})$/);
+        if (!m) return null;
+        const y = parseInt(m[1], 10);
+        let mo = parseInt(m[2], 10);
+        let d = parseInt(m[3], 10);
+        if (mo < 1 || mo > 12 || d < 1) return null;
+
+        const asGregorian = () => {
+            if (typeof adToBS !== 'function') return null;
+            const bs = adToBS(`${y}-${pad2(mo)}-${pad2(d)}`);
+            if (!bs) return null;
+            const bsYear = parseInt(String(bs).slice(0, 4), 10);
+            return (todayYear && Math.abs(bsYear - todayYear) > 1) ? null : bs;
+        };
+
+        // Month end may be written as "-32" (the workbook's convention): clamp
+        // to the real last day instead of rejecting an otherwise good range.
+        const maxDay = (typeof getBSDaysInMonth === 'function') ? getBSDaysInMonth(y, mo) : 0;
+        if (maxDay && d > maxDay) d = maxDay;
+
+        const candidate = `${y}-${pad2(mo)}-${pad2(d)}`;
+        const validBS = (typeof validateBSDate === 'function') ? validateBSDate(candidate).valid : true;
+        if (!validBS) return asGregorian();
+        if (!todayYear || Math.abs(y - todayYear) <= 1) return candidate;
+        return asGregorian() || candidate;
+    };
+
+    const f = asBS(from);
+    const t = asBS(to);
+    if (f === null || t === null) {
+        return { error: 'Enter a valid Bikram Sambat date (YYYY-MM-DD), or use the date picker' };
+    }
+    if (f && t && f > t) return { from: t, to: f };
+    return { from: f, to: t };
+}
+
+// Test hook (sandboxed unit tests) — never used by the app UI.
+if (typeof window !== 'undefined') window._normalizeFilterRange = normalizeFilterRange;
+
+/**
+ * Normalise ONE date-filter input in place.
+ *
+ * Every From/To/As-of input on every screen funnels through here, so a screen
+ * never queries a half-understood value:
+ *   - a Gregorian date (native widget) converts to the matching BS date
+ *   - a "-32" month end clamps to that month's real last day
+ *   - anything unparseable is reported and left alone rather than queried
+ *
+ * Writing back through setBSDateValue keeps the visible BS picker in step, so
+ * what the user sees and what the next query uses cannot disagree.
+ */
+function normalizeFilterDateInput(input) {
+    if (!input || !input.id) return;
+    if (input.tagName !== 'INPUT') return;
+    if (input.type !== 'date' && input.dataset.bsInitialized !== 'true' && input.dataset.noDefault !== '1') return;
+    const raw = String(input.value || '').trim();
+    if (!raw) return;                      // empty = every row
+    const range = normalizeFilterRange(raw, '');
+    if (range.error) {
+        showToast(`Ignored "${raw}" — use the date picker or a Bikram Sambat date (YYYY-MM-DD)`, 'warning', 5000);
+        return;
+    }
+    if (range.from && range.from !== raw) {
+        if (input.dataset.bsInitialized === 'true' && typeof setBSDateValue === 'function') {
+            setBSDateValue(input, range.from);
+        } else {
+            input.value = range.from;
+        }
+    }
+}
+
+// Catch values that do not come from the BS picker (programmatic defaults, a
+// restored filter, an input rendered before its picker). Runs in the capture
+// phase so a screen's own change handler always sees the normalised value.
+if (typeof document !== 'undefined') {
+    document.addEventListener('change', (e) => {
+        const el = e.target;
+        if (!el || el.tagName !== 'INPUT' || !el.id) return;
+        if (!/(From|To|AsOf)$/.test(el.id)) return;
+        normalizeFilterDateInput(el);
+    }, true);
+}
+
+// Test hook (sandboxed unit tests) — never used by the app UI.
+if (typeof window !== 'undefined') window._normalizeFilterDateInput = normalizeFilterDateInput;

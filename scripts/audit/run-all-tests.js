@@ -32,6 +32,8 @@ const ROOT = path.join(HERE, '..', '..');
 const MANIFEST = [
     // date layer (BS calendar) — foundation for every report
     'test-bs-calendar.js',
+    // date-range filters: BS month ranges, empty = all, statements see history
+    'test-date-filters.js',
     // money & accounting
     'test-accounting-logic.js',
     'test-money-precision.js',

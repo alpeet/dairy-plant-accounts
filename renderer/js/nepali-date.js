@@ -380,10 +380,19 @@ function initBSDateInput(input) {
     input.style.cssText = (input.style.cssText || '') + ';cursor:pointer;caret-color:transparent';
     input.readOnly = true;
 
-    // Empty inputs get today unless they opt out (filter bars where empty = all).
-    if (!input.value && input.dataset.noDefault !== '1') {
+    // Empty inputs get today unless they opt out. A filter bar is the place
+    // where an empty value is MEANINGFUL ("All" / no bound): auto-filling it
+    // with today silently narrowed every register to one day while the screen
+    // still claimed to show the whole book.
+    const isFilterField = input.dataset.noDefault === '1' || !!input.closest('.filter-bar');
+    if (!input.value && !isFilterField) {
         input.value = getTodayBS();
     }
+
+    // A value that arrived as Gregorian (or as a "-32" month end) is fixed up
+    // before any screen can read it. utils.js loads after this file, so the
+    // helper is only used when it is already defined.
+    if (typeof normalizeFilterDateInput === 'function') normalizeFilterDateInput(input);
 
     const picker = createBSPicker(input);
     input.style.display = 'none';

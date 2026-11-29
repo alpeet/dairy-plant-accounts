@@ -46,6 +46,7 @@ async function showCashCollection() {
     container.innerHTML = `
         <div class="card-header">
             <h2>Daily Cash Collection Report</h2>
+            <span style="font-size:12px;color:var(--text-light)">Period: ${filt.from || 'all dates'} → ${filt.to || 'all dates'}</span>
             <div class="btn-group">
                 <button class="btn btn-info btn-sm" onclick="printCashCollection()">🖨 Print</button>
                 <button class="btn btn-primary btn-sm" onclick="exportCashCollectionPDF()">📄 PDF</button>
@@ -54,11 +55,11 @@ async function showCashCollection() {
         <div class="filter-bar">
             <div class="form-group">
                 <label>From</label>
-                <input type="date" class="form-control" id="ccFrom" value="${filt.from || ''}">
+                <input type="date" class="form-control" id="ccFrom" data-no-default="1" value="${filt.from || ''}">
             </div>
             <div class="form-group">
                 <label>To</label>
-                <input type="date" class="form-control" id="ccTo" value="${filt.to || ''}">
+                <input type="date" class="form-control" id="ccTo" data-no-default="1" value="${filt.to || ''}">
             </div>
             <div class="form-group">
                 <label>&nbsp;</label>
@@ -127,11 +128,14 @@ async function showCashCollection() {
 }
 
 async function refreshCashCollection() {
-    // Store first, then re-render from the stored range (never re-preset).
-    pageFilterSet('cash_collection', {
-        from: document.getElementById('ccFrom')?.value || '',
-        to: document.getElementById('ccTo')?.value || ''
-    });
+    // Normalise first (BS in, empty = all, Gregorian converted), then store.
+    // Storing an unusable range would silently re-query the previous period.
+    const range = normalizeFilterRange(
+        document.getElementById('ccFrom')?.value,
+        document.getElementById('ccTo')?.value
+    );
+    if (range.error) { showToast(range.error, 'error'); return; }
+    pageFilterSet('cash_collection', { from: range.from, to: range.to });
     await showCashCollection();
 }
 
@@ -169,6 +173,7 @@ async function showPaymentCollectionPage() {
     container.innerHTML = `
         <div class="card-header">
             <h2>Payment Register — Money Paid Out</h2>
+            <span style="font-size:12px;color:var(--text-light)">Period: ${filt.from || 'all dates'} → ${filt.to || 'all dates'}</span>
             <div class="btn-group">
                 <button class="btn btn-success btn-sm" onclick="showPaymentEntryForm('actual_expense')">➕ Record Payment</button>
                 <button class="btn btn-info btn-sm" onclick="printPaymentCollection()">🖨 Print</button>
@@ -178,11 +183,11 @@ async function showPaymentCollectionPage() {
         <div class="filter-bar">
             <div class="form-group">
                 <label>From</label>
-                <input type="date" class="form-control" id="pcFrom" value="${filt.from || ''}">
+                <input type="date" class="form-control" id="pcFrom" data-no-default="1" value="${filt.from || ''}">
             </div>
             <div class="form-group">
                 <label>To</label>
-                <input type="date" class="form-control" id="pcTo" value="${filt.to || ''}">
+                <input type="date" class="form-control" id="pcTo" data-no-default="1" value="${filt.to || ''}">
             </div>
             <div class="form-group">
                 <label>&nbsp;</label>
@@ -265,10 +270,14 @@ async function showPaymentCollectionPage() {
 }
 
 async function refreshPaymentCollection() {
-    pageFilterSet('payment_collection', {
-        from: document.getElementById('pcFrom')?.value || '',
-        to: document.getElementById('pcTo')?.value || ''
-    });
+    // Same contract as every other filter bar: the range the user typed or
+    // picked is what gets queried — normalised, never replaced by today.
+    const range = normalizeFilterRange(
+        document.getElementById('pcFrom')?.value,
+        document.getElementById('pcTo')?.value
+    );
+    if (range.error) { showToast(range.error, 'error'); return; }
+    pageFilterSet('payment_collection', { from: range.from, to: range.to });
     await showPaymentCollectionPage();
 }
 
