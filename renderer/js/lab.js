@@ -165,7 +165,7 @@ function labRender() {
                 style="margin:0 4px 6px 0" onclick="labSetTab('${key}')">${label}</button>`).join('');
     container.innerHTML = `
         <div style="margin-bottom:10px;display:flex;flex-wrap:wrap;align-items:center;gap:6px">
-            <div style="flex:1 1 100%;display:flex;flex-wrap:wrap">${tabs}</div>
+            <div class="lab-tabs" style="flex:1 1 100%;display:flex;flex-wrap:wrap">${tabs}</div>
         </div>
         <div id="labTabBody">${labTabHtml()}</div>`;
 }
@@ -335,7 +335,7 @@ function labOverviewHtml() {
             ${[
                 ['Samples today', c.today, ''],
                 ['Total samples', c.total, ''],
-                ['Pending assessment', c.pending, 'hold'],
+                ['Pending assessment', c.pending, ''],
                 ['Accepted', c.accepted, 'accepted'],
                 ['Held for testing', c.hold, 'hold'],
                 ['Rejected', c.rejected, 'rejected']
@@ -366,6 +366,19 @@ function labOverviewHtml() {
         </div>
         ${alerts ? `<div class="card" style="margin-top:12px;padding:12px;border-left:4px solid #c2410c">
             <h3 style="margin-top:0">Equipment attention</h3><ul style="margin:0;padding-left:18px">${alerts}</ul></div>` : ''}`;
+}
+
+/** One-line sample identity for test tabs; keeps the form above the fold. */
+function labSampleStrip(state) {
+    const s = state.sample;
+    return `<div class="card" style="margin-top:8px;padding:10px 12px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between">
+        <div style="font-size:13px">
+            <strong>${labEsc(s.sample_no)}</strong> · ${labEsc(s.party_name_live || s.party_name || 'Unlinked supplier')}
+            · ${labEsc(s.collection_date)} · ${labEsc(s.sample_type)} · ${labNum(s.quantity_liters, 2)} L
+            ${s.collection_no ? ' · collection ' + labEsc(s.collection_no) : ''}
+        </div>
+        <div>${labStatusBadge(s.quality_status)}</div>
+    </div>`;
 }
 
 function labSampleSummaryHtml(state) {
@@ -445,7 +458,7 @@ function labTestShell(kind) {
     else if (kind === 'lactometer') form = labLactometerForm(state);
     else if (kind === 'freshness') form = labFreshnessForm(state);
     else if (kind === 'physical') form = labPhysicalForm(state);
-    return `${labSampleBar()}${labSampleSummaryHtml(state)}<div class="card" style="margin-top:12px;padding:14px">${form}</div>`;
+    return `${labSampleBar()}${labSampleStrip(state)}<div class="card" style="margin-top:12px;padding:14px">${form}</div>`;
 }
 
 function labInput(label, field, value, opts = {}) {
@@ -682,7 +695,7 @@ function labGerberHtml() {
         'Save the test result.'
     ];
 
-    return `${labSampleBar()}${labSampleSummaryHtml(state)}
+    return `${labSampleBar()}${labSampleStrip(state)}
         <div class="card" style="margin-top:12px;padding:14px">
             <h3 style="margin-top:0">Gerber fat test</h3>
             <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px">
@@ -819,7 +832,7 @@ function labAdulterationHtml() {
         </tr>`;
     }).join('');
 
-    return `${labSampleBar()}${labSampleSummaryHtml(state)}
+    return `${labSampleBar()}${labSampleStrip(state)}
         <div class="card" style="margin-top:12px;padding:14px">
             <h3 style="margin-top:0">Adulteration screening</h3>
             <div class="table-container">
@@ -977,6 +990,19 @@ function labSupplierHtml() {
             </div>
         </div>
         <div class="card" style="padding:12px;margin-top:12px">
+            <h3 style="margin-top:0">Supplier quality comparison</h3>
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px">
+                <div>
+                    ${labBarChart('Average fat % by supplier', rows, 'avg_fat', '%', '#1d4ed8')}
+                    ${labBarChart('Average SNF % by supplier', rows, 'avg_snf', '%', '#15803d')}
+                </div>
+                <div>
+                    ${labFatComparisonChart(rows)}
+                    ${labBarChart('Average total solids % by supplier', rows, 'avg_total_solids', '%', '#7c3aed')}
+                </div>
+            </div>
+        </div>
+        <div class="card" style="padding:12px;margin-top:12px">
             <h3 style="margin-top:0">Quality trend</h3>
             ${trend || '<div style="color:var(--text-light);font-size:12px">No trend data yet.</div>'}
         </div>`;
@@ -991,6 +1017,62 @@ async function labLoadSupplier() {
     if (!result.success) { showToast(result.error || 'Could not load supplier quality', 'error'); return; }
     _labState.supplierQuality = result.data;
     labRender();
+}
+
+// ── Comparison charts (supplier quality) ────────────────────────────────────
+
+/**
+ * Horizontal bar chart. Plain divs, so it stays readable in a narrow window
+ * and prints without a canvas library.
+ */
+function labBarChart(title, rows, valueKey, unit, colour, note) {
+    const usable = rows.filter(r => r[valueKey] !== null && r[valueKey] !== undefined && Number.isFinite(Number(r[valueKey])));
+    const max = usable.reduce((m, r) => Math.max(m, Number(r[valueKey])), 0.0001);
+    const bars = usable.map(r => {
+        const v = Number(r[valueKey]);
+        const width = Math.max(2, (Math.max(v, 0) / max) * 100);
+        return `<div style="display:flex;align-items:center;gap:8px;margin-bottom:5px">
+            <div style="flex:0 0 36%;min-width:0;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${labEsc(r.name)}">${labEsc(r.name)}</div>
+            <div style="flex:1;min-width:40px;background:var(--border);border-radius:4px;height:14px;overflow:hidden">
+                <div style="width:${width}%;height:100%;background:${colour};border-radius:4px"></div>
+            </div>
+            <div style="flex:0 0 62px;text-align:right;font-size:12px;font-weight:600">${labNum(v, 2)}${unit}</div>
+        </div>`;
+    }).join('');
+    return `<div style="margin-bottom:14px">
+        <div style="font-size:12px;font-weight:700;margin-bottom:6px">${labEsc(title)}</div>
+        ${bars || '<div style="color:var(--text-light);font-size:12px">No supplier has this reading yet.</div>'}
+        ${note ? `<div style="font-size:11px;color:var(--text-light);margin-top:2px">${labEsc(note)}</div>` : ''}
+    </div>`;
+}
+
+/** Two bars per supplier: Gerber fat vs analyser fat, on one shared scale. */
+function labFatComparisonChart(rows) {
+    const usable = rows.filter(r => r.avg_gerber_fat !== null || r.avg_analyser_fat !== null);
+    const max = usable.reduce((m, r) => Math.max(m, Number(r.avg_gerber_fat) || 0, Number(r.avg_analyser_fat) || 0), 0.0001);
+    const bar = (value, colour) => {
+        const v = Number(value);
+        const has = value !== null && value !== undefined && Number.isFinite(v);
+        return `<div style="display:flex;align-items:center;gap:6px;margin-bottom:2px">
+            <div style="flex:1;background:var(--border);border-radius:3px;height:9px;overflow:hidden">
+                <div style="width:${has ? Math.max(2, (Math.max(v, 0) / max) * 100) : 0}%;height:100%;background:${colour}"></div>
+            </div>
+            <div style="flex:0 0 48px;text-align:right;font-size:11px">${has ? labNum(v, 2) + '%' : '—'}</div>
+        </div>`;
+    };
+    const list = usable.map(r => `<div style="margin-bottom:7px">
+        <div style="font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${labEsc(r.name)}">${labEsc(r.name)}</div>
+        ${bar(r.avg_gerber_fat, '#1d4ed8')}
+        ${bar(r.avg_analyser_fat, '#d97706')}
+    </div>`).join('');
+    return `<div style="margin-bottom:14px">
+        <div style="font-size:12px;font-weight:700;margin-bottom:6px">Average fat — Gerber vs analyser</div>
+        ${list || '<div style="color:var(--text-light);font-size:12px">No paired fat readings yet.</div>'}
+        <div style="font-size:11px;color:var(--text-light);display:flex;gap:12px;flex-wrap:wrap;margin-top:2px">
+            <span><span style="display:inline-block;width:9px;height:9px;background:#1d4ed8;border-radius:2px"></span> Gerber</span>
+            <span><span style="display:inline-block;width:9px;height:9px;background:#d97706;border-radius:2px"></span> Analyser</span>
+        </div>
+    </div>`;
 }
 
 // ── Reports ─────────────────────────────────────────────────────────────────

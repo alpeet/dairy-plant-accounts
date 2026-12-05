@@ -536,3 +536,19 @@ html[data-theme="dark"] .login-success {
     html[data-theme="dark"] .card-header h2,
     html[data-theme="dark"] .card-header h3 { color: #000000 !important; }
 }
+
+/* Laboratory tabs — swipeable single row on phones, wrapping on desktop. */
+@media (max-width: 700px) {
+    .lab-tabs {
+        flex-wrap: nowrap !important;
+        overflow-x: auto;
+        overflow-y: hidden;
+        -webkit-overflow-scrolling: touch;
+        padding-bottom: 4px;
+        scrollbar-width: thin;
+    }
+    .lab-tabs .btn {
+        flex: 0 0 auto;
+        white-space: nowrap;
+    }
+}
