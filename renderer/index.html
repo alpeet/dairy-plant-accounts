@@ -157,6 +157,20 @@
                     </ul>
                 </li>
 
+                <!-- ====== MILK QUALITY / LABORATORY ====== -->
+                <li class="nav-group" data-group="laboratory">
+                    <div class="nav-group-header" onclick="toggleNavGroup('laboratory')">
+                        <span class="nav-group-label">Milk Quality / Lab</span>
+                        <span class="nav-group-chevron">▾</span>
+                    </div>
+                    <ul class="nav-group-items">
+                        <li class="nav-item" data-page="lab" data-min-role="staff">
+                            <span class="nav-icon">🧪</span>
+                            <span class="nav-text">Laboratory &amp; Quality</span>
+                        </li>
+                    </ul>
+                </li>
+
                 <!-- ====== STOCK & PRODUCTS ====== -->
                 <li class="nav-group" data-group="stock">
                     <div class="nav-group-header" onclick="toggleNavGroup('stock')">
@@ -485,6 +499,7 @@
 
                 <!-- Receivable/Payable Ageing (0–15 / 16–30 / 31–60 / 60+) -->
                 <div class="page-section" id="page-ageing"></div>
+                <div class="page-section" id="page-lab"></div>
 
                 <!-- Cash Collection -->
                 <div class="page-section" id="page-cash-collection"></div>
@@ -575,6 +590,7 @@
     <script src="js/partner_capital.js?v=3"></script>
     <script src="js/financial_reports.js?v=11"></script>
     <script src="js/ageing.js?v=1"></script>
+    <script src="js/lab.js?v=1"></script>
     <script src="js/company_ledger.js?v=1"></script>
     <script src="js/advances.js?v=2"></script>
     <script src="js/management_reports.js?v=1"></script>

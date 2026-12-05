@@ -37,6 +37,9 @@ const MANIFEST = [
     // receivables/payables ageing: bucket boundaries, FIFO settlement,
     // ledger tie-out, drill-down and the workbook
     'test-ageing.js',
+    // milk quality control & laboratory: mandatory SNF case, corrections,
+    // duplicate Gerber, assessment, supplier quality and reports
+    'test-lab.js',
     // money & accounting
     'test-accounting-logic.js',
     'test-money-precision.js',

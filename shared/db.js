@@ -1191,6 +1191,18 @@ function runMigrations(db) {
         console.log('Migration 39 (product units) skipped:', e39.message);
     }
 
+    // Migration 40: Milk Quality Control & Laboratory. Additive only — new
+    // laboratory tables and settings; no existing table, amount or supplier is
+    // touched. Seeded coefficients are editable laboratory defaults, and the
+    // bench equipment row carries only what the machine photograph confirms
+    // (RPM, rotor radius and RCF stay empty until documentation is checked).
+    try {
+        const { ensureLabTables } = require('./operations/lab');
+        ensureLabTables(db);
+    } catch (e40) {
+        console.log('Migration 40 (laboratory) skipped:', e40.message);
+    }
+
     // Backfill any parties that are still missing party_code (runs every startup)
     // This catches parties created by seed scripts, imports, or initial bulk inserts
     try {

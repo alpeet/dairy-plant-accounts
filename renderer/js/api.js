@@ -185,6 +185,76 @@ if (typeof location !== 'undefined' && location.protocol === 'file:') {
         // Receivables / Payables Ageing — buckets per party, plus drill-down
         getAgeingReport: (opts) => apiPost('/reports/ageing', opts || {}),
         getAgeingPartyDetail: (opts) => apiPost('/reports/ageing/party', opts || {}),
+
+        // Milk Quality Control & Laboratory
+        getLabDashboard: (opts) => apiPost('/lab/dashboard', opts || {}),
+        getLabSamples: (opts) => apiPost('/lab/samples', opts || {}),
+        getLabSample: (id) => apiPost('/lab/sample', { id }),
+        saveLabSample: (data) => apiPost('/lab/sample-save', data),
+        deleteLabSample: (id) => apiPost('/lab/sample-delete', { id }),
+        getLabCollections: (opts) => apiPost('/lab/collections', opts || {}),
+        saveLabAnalyser: (data) => apiPost('/lab/analyser', data),
+        saveLabLactometer: (data) => apiPost('/lab/lactometer', data),
+        saveLabGerber: (data) => apiPost('/lab/gerber', data),
+        saveLabFreshness: (data) => apiPost('/lab/freshness', data),
+        saveLabAdulteration: (data) => apiPost('/lab/adulteration', data),
+        saveLabPhysical: (data) => apiPost('/lab/physical', data),
+        saveLabMicro: (data) => apiPost('/lab/micro', data),
+        reviewLabAssessment: (data) => apiPost('/lab/review', data),
+        getLabSupplierQuality: (opts) => apiPost('/lab/supplier-quality', opts || {}),
+        getLabProcurement: (opts) => apiPost('/lab/procurement', opts || {}),
+        getLabReport: (opts) => apiPost('/lab/report', opts || {}),
+        getLabSettings: () => apiPost('/lab/settings'),
+        saveLabSettings: (data) => apiPost('/lab/settings-save', data),
+        getLabEquipment: () => apiPost('/lab/equipment'),
+        saveLabEquipment: (data) => apiPost('/lab/equipment-save', data),
+        deleteLabEquipment: (id) => apiPost('/lab/equipment-delete', { id }),
+
+        // Laboratory workbook downloads (web): fetch the file and save it.
+        exportLab: async (opts) => {
+            try {
+                const response = await fetch(`${API_BASE}/export/lab`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(opts || {})
+                });
+                if (!response.ok) return { success: false, error: `Export failed (${response.status})` };
+                const blob = await response.blob();
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = 'Laboratory_Export.xlsx';
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                setTimeout(() => URL.revokeObjectURL(url), 4000);
+                return { success: true, filePath: 'Laboratory_Export.xlsx' };
+            } catch (err) {
+                return { success: false, error: err.message };
+            }
+        },
+        exportLabReport: async (opts) => {
+            try {
+                const response = await fetch(`${API_BASE}/export/lab-report`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(opts || {})
+                });
+                if (!response.ok) return { success: false, error: `Export failed (${response.status})` };
+                const blob = await response.blob();
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `Lab_${(opts && opts.kind) || 'report'}.xlsx`;
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                setTimeout(() => URL.revokeObjectURL(url), 4000);
+                return { success: true, filePath: a.download };
+            } catch (err) {
+                return { success: false, error: err.message };
+            }
+        },
         exportAgeing: async (opts) => {
             try {
                 const headers = { 'Content-Type': 'application/json' };

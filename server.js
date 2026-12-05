@@ -1093,6 +1093,76 @@ app.post('/api/milk/summary', (req, res) => {
 });
 
 // ──────────────────────────────────────────────────────────────
+// Milk Quality Control & Laboratory
+// ──────────────────────────────────────────────────────────────
+app.post('/api/lab/dashboard', (req, res) => {
+    res.json(safeRun(() => ops.getLabDashboard(db, req.body || {})));
+});
+app.post('/api/lab/samples', (req, res) => {
+    res.json(safeRun(() => ops.listLabSamples(db, req.body || {})));
+});
+app.post('/api/lab/sample', (req, res) => {
+    res.json(safeRun(() => ops.getLabSample(db, req.body && req.body.id)));
+});
+app.post('/api/lab/sample-save', requireRole('operator'), (req, res) => {
+    res.json(safeRun(() => ops.saveLabSample(db, req.body || {}, req.user?.id)));
+});
+app.post('/api/lab/sample-delete', requireRole('operator'), (req, res) => {
+    res.json(safeRun(() => ops.deleteLabSample(db, req.body && req.body.id, req.user?.id)));
+});
+app.post('/api/lab/collections', (req, res) => {
+    res.json(safeRun(() => ops.listLabCollections(db, req.body || {})));
+});
+app.post('/api/lab/analyser', requireRole('operator'), (req, res) => {
+    res.json(safeRun(() => ops.saveLabAnalyserTest(db, req.body || {}, req.user?.id)));
+});
+app.post('/api/lab/lactometer', requireRole('operator'), (req, res) => {
+    res.json(safeRun(() => ops.saveLabLactometerTest(db, req.body || {}, req.user?.id)));
+});
+app.post('/api/lab/gerber', requireRole('operator'), (req, res) => {
+    res.json(safeRun(() => ops.saveLabGerberTest(db, req.body || {}, req.user?.id)));
+});
+app.post('/api/lab/freshness', requireRole('operator'), (req, res) => {
+    res.json(safeRun(() => ops.saveLabFreshnessTest(db, req.body || {}, req.user?.id)));
+});
+app.post('/api/lab/adulteration', requireRole('operator'), (req, res) => {
+    res.json(safeRun(() => ops.saveLabAdulterationTest(db, req.body || {}, req.user?.id)));
+});
+app.post('/api/lab/physical', requireRole('operator'), (req, res) => {
+    res.json(safeRun(() => ops.saveLabPhysicalInspection(db, req.body || {}, req.user?.id)));
+});
+app.post('/api/lab/micro', requireRole('operator'), (req, res) => {
+    res.json(safeRun(() => ops.saveLabMicroTest(db, req.body || {}, req.user?.id)));
+});
+app.post('/api/lab/review', requireRole('operator'), (req, res) => {
+    res.json(safeRun(() => ops.reviewLabAssessment(db, req.body || {}, req.user?.id)));
+});
+app.post('/api/lab/supplier-quality', (req, res) => {
+    res.json(safeRun(() => ops.getLabSupplierQuality(db, req.body || {})));
+});
+app.post('/api/lab/procurement', (req, res) => {
+    res.json(safeRun(() => ops.getLabQualityProcurement(db, req.body || {})));
+});
+app.post('/api/lab/report', (req, res) => {
+    res.json(safeRun(() => ops.getLabReport(db, req.body && req.body.kind, req.body || {})));
+});
+app.post('/api/lab/settings', (req, res) => {
+    res.json(safeRun(() => ops.getLabSettings(db)));
+});
+app.post('/api/lab/settings-save', requireRole('admin'), (req, res) => {
+    res.json(safeRun(() => ops.saveLabSettings(db, req.body || {}, req.user?.id)));
+});
+app.post('/api/lab/equipment', (req, res) => {
+    res.json(safeRun(() => ops.listLabEquipment(db)));
+});
+app.post('/api/lab/equipment-save', requireRole('operator'), (req, res) => {
+    res.json(safeRun(() => ops.saveLabEquipment(db, req.body || {}, req.user?.id)));
+});
+app.post('/api/lab/equipment-delete', requireRole('operator'), (req, res) => {
+    res.json(safeRun(() => ops.deleteLabEquipment(db, req.body && req.body.id, req.user?.id)));
+});
+
+// ──────────────────────────────────────────────────────────────
 // Farmer Bulk Payment
 // ──────────────────────────────────────────────────────────────
 app.post('/api/farmer/outstanding', (req, res) => {
@@ -2299,6 +2369,43 @@ app.post('/api/excel/sync', requireRole('admin'), (req, res) => {
             data: result,
             error: result.error || (result.failed && result.failed.length ? `Failed: ${result.failed.join(', ')}` : undefined)
         });
+    } catch (err) {
+        res.json({ success: false, error: err.message });
+    }
+});
+
+// POST /api/export/lab — the laboratory workbook (samples + every test sheet).
+app.post('/api/export/lab', requireAuth, (req, res) => {
+    try {
+        const { exportLabExcel } = require('./shared/export-lab');
+        const outputPath = path.join(dbDir, 'Laboratory_Export.xlsx');
+        const result = exportLabExcel(db, outputPath, req.body || {});
+        if (result.success) {
+            res.download(result.filePath, 'Laboratory_Export.xlsx', (err) => {
+                if (err) console.error('Laboratory export download error:', err.message);
+            });
+        } else {
+            res.json(result);
+        }
+    } catch (err) {
+        res.json({ success: false, error: err.message });
+    }
+});
+
+// POST /api/export/lab-report — one laboratory report workbook.
+app.post('/api/export/lab-report', requireAuth, (req, res) => {
+    try {
+        const { exportLabReportExcel } = require('./shared/export-lab');
+        const kind = (req.body && req.body.kind) || 'daily_quality';
+        const outputPath = path.join(dbDir, `Lab_${kind}.xlsx`);
+        const result = exportLabReportExcel(db, outputPath, kind, req.body || {});
+        if (result.success) {
+            res.download(result.filePath, `Lab_${kind}.xlsx`, (err) => {
+                if (err) console.error('Laboratory report download error:', err.message);
+            });
+        } else {
+            res.json(result);
+        }
     } catch (err) {
         res.json({ success: false, error: err.message });
     }

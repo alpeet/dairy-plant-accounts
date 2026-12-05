@@ -104,6 +104,11 @@ const { getProfitLoss, getProfitLossByMonth, getStockStatement, getEnhancedDaybo
 // ── Receivables / Payables Ageing — 0–15 / 16–30 / 31–60 / 60+ buckets per party
 const ageing = require('./ageing');
 
+// ── Milk Quality Control & Laboratory — samples, analyser/lactometer/Gerber
+// tests, freshness and adulteration screening, quality assessment and reports.
+// Read-only with respect to money: nothing here posts to the ledger.
+const lab = require('./lab');
+
 // ── Monthly Report — period activity + per-month closing balances, income and
 // expense heads, and the reconciliation checks behind every figure.
 const monthlyReport = require('./monthly_report');
@@ -284,6 +289,33 @@ module.exports = {
     getAgeingReport: ageing.getAgeingReport,
     getAgeingPartyDetail: ageing.getAgeingPartyDetail,
     AGEING_BUCKETS: ageing.AGEING_BUCKETS,
+
+    // Milk Quality Control & Laboratory
+    getLabDashboard: lab.getLabDashboard,
+    listLabSamples: lab.listSamples,
+    getLabSample: lab.getSample,
+    saveLabSample: lab.saveSample,
+    deleteLabSample: lab.deleteSample,
+    listLabCollections: lab.listCollectionsForLab,
+    saveLabAnalyserTest: lab.saveAnalyserTest,
+    saveLabLactometerTest: lab.saveLactometerTest,
+    saveLabGerberTest: lab.saveGerberTest,
+    saveLabFreshnessTest: lab.saveFreshnessTest,
+    saveLabAdulterationTest: lab.saveAdulterationTest,
+    saveLabPhysicalInspection: lab.savePhysicalInspection,
+    saveLabMicroTest: lab.saveMicroTest,
+    recomputeLabAssessment: lab.recomputeAssessment,
+    reviewLabAssessment: lab.reviewAssessment,
+    getLabSupplierQuality: lab.getSupplierQuality,
+    getLabQualityProcurement: lab.getQualityProcurement,
+    getLabReport: lab.getLabReport,
+    getLabSettings: lab.getLabSettings,
+    saveLabSettings: lab.saveLabSettings,
+    listLabEquipment: lab.listEquipment,
+    saveLabEquipment: lab.saveEquipment,
+    deleteLabEquipment: lab.deleteEquipment,
+    LAB_REPORT_TITLES: lab.REPORT_TITLES,
+    LAB_ADULTERATION_LABELS: lab.ADULTERATION_LABELS,
 
     // Monthly Report (BS range / month) + prepaid expenses
     getMonthlyReport: monthlyReport.getMonthlyReport,

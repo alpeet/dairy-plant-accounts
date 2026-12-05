@@ -36,6 +36,13 @@ export const NAV_GROUPS = [
         ]
     },
     {
+        id: 'laboratory',
+        label: 'Milk Quality / Lab',
+        items: [
+            { page: 'lab', label: 'Laboratory & Quality', icon: 'FlaskConical', role: 'staff' }
+        ]
+    },
+    {
         id: 'stock',
         label: 'Stock & Products',
         items: [

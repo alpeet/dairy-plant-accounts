@@ -675,6 +675,23 @@ authHandle('export:monthly-report', async (event, opts = {}) => {
     return exportMonthlyReportExcel(db, savePath, opts || {});
 });
 
+// Laboratory workbook — the same laboratory engine the screen and printed
+// reports use, so the workbook can never disagree with them.
+authHandle('export:lab', async (event, opts = {}) => {
+    if (!db) return { success: false, error: 'Database not ready' };
+    const { exportLabExcel } = require('./shared/export-lab');
+    const savePath = (opts && opts.outputPath) || path.join(getDbDir(), 'Laboratory_Export.xlsx');
+    return exportLabExcel(db, savePath, opts || {});
+});
+
+authHandle('export:lab-report', async (event, opts = {}) => {
+    if (!db) return { success: false, error: 'Database not ready' };
+    const { exportLabReportExcel } = require('./shared/export-lab');
+    const kind = (opts && opts.kind) || 'daily_quality';
+    const savePath = (opts && opts.outputPath) || path.join(getDbDir(), `Lab_${kind}.xlsx`);
+    return exportLabReportExcel(db, savePath, kind, opts || {});
+});
+
 // Bank statement workbook — one account or consolidated, same engine as screen.
 authHandle('export:bank-statement', async (event, opts = {}) => {
     if (!db) return { success: false, error: 'Database not ready' };
@@ -864,6 +881,95 @@ authHandle('db:reports:ageing-party', async (event, params) => {
 // Profit & Loss head drill-down — the documents behind one income/expense line.
 authHandle('db:reports:profit-loss-head', async (event, params) => {
     return safeRun(() => ops.getProfitLossHeadDetail(db, params || {}));
+});
+
+// --- Milk Quality Control & Laboratory ---
+authHandle('db:lab:dashboard', async (event, params = {}) => {
+    return safeRun(() => ops.getLabDashboard(db, params || {}));
+});
+
+authHandle('db:lab:samples', async (event, params = {}) => {
+    return safeRun(() => ops.listLabSamples(db, params || {}));
+});
+
+authHandle('db:lab:sample', async (event, id) => {
+    return safeRun(() => ops.getLabSample(db, id));
+});
+
+authHandle('db:lab:sample-save', async (event, data) => {
+    return safeRun(() => ops.saveLabSample(db, data || {}, currentUser && currentUser.id));
+});
+
+authHandle('db:lab:sample-delete', async (event, id) => {
+    return safeRun(() => ops.deleteLabSample(db, id, currentUser && currentUser.id));
+});
+
+authHandle('db:lab:collections', async (event, params = {}) => {
+    return safeRun(() => ops.listLabCollections(db, params || {}));
+});
+
+authHandle('db:lab:analyser', async (event, data) => {
+    return safeRun(() => ops.saveLabAnalyserTest(db, data || {}, currentUser && currentUser.id));
+});
+
+authHandle('db:lab:lactometer', async (event, data) => {
+    return safeRun(() => ops.saveLabLactometerTest(db, data || {}, currentUser && currentUser.id));
+});
+
+authHandle('db:lab:gerber', async (event, data) => {
+    return safeRun(() => ops.saveLabGerberTest(db, data || {}, currentUser && currentUser.id));
+});
+
+authHandle('db:lab:freshness', async (event, data) => {
+    return safeRun(() => ops.saveLabFreshnessTest(db, data || {}, currentUser && currentUser.id));
+});
+
+authHandle('db:lab:adulteration', async (event, data) => {
+    return safeRun(() => ops.saveLabAdulterationTest(db, data || {}, currentUser && currentUser.id));
+});
+
+authHandle('db:lab:physical', async (event, data) => {
+    return safeRun(() => ops.saveLabPhysicalInspection(db, data || {}, currentUser && currentUser.id));
+});
+
+authHandle('db:lab:micro', async (event, data) => {
+    return safeRun(() => ops.saveLabMicroTest(db, data || {}, currentUser && currentUser.id));
+});
+
+authHandle('db:lab:review', async (event, data) => {
+    return safeRun(() => ops.reviewLabAssessment(db, data || {}, currentUser && currentUser.id));
+});
+
+authHandle('db:lab:supplier-quality', async (event, params = {}) => {
+    return safeRun(() => ops.getLabSupplierQuality(db, params || {}));
+});
+
+authHandle('db:lab:procurement', async (event, params = {}) => {
+    return safeRun(() => ops.getLabQualityProcurement(db, params || {}));
+});
+
+authHandle('db:lab:report', async (event, params = {}) => {
+    return safeRun(() => ops.getLabReport(db, params && params.kind, params || {}));
+});
+
+authHandle('db:lab:settings-get', async () => {
+    return safeRun(() => ops.getLabSettings(db));
+});
+
+authHandle('db:lab:settings-save', async (event, data) => {
+    return safeRun(() => ops.saveLabSettings(db, data || {}, currentUser && currentUser.id));
+});
+
+authHandle('db:lab:equipment', async () => {
+    return safeRun(() => ops.listLabEquipment(db));
+});
+
+authHandle('db:lab:equipment-save', async (event, data) => {
+    return safeRun(() => ops.saveLabEquipment(db, data || {}, currentUser && currentUser.id));
+});
+
+authHandle('db:lab:equipment-delete', async (event, id) => {
+    return safeRun(() => ops.deleteLabEquipment(db, id, currentUser && currentUser.id));
 });
 
 // --- Farmer Bulk Payment ---
