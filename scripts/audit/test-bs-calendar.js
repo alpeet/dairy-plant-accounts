@@ -41,6 +41,18 @@ const REAL_2083 = [31, 31, 32, 31, 31, 31, 30, 29, 30, 29, 30, 30];
 eq(JSON.stringify(cal.BS_CALENDAR_DATA['2083']), JSON.stringify(REAL_2083), 'BS 2083 month lengths are the real ones');
 const REAL_2082 = [31, 31, 32, 31, 31, 31, 30, 29, 30, 29, 30, 30];
 eq(JSON.stringify(cal.BS_CALENDAR_DATA['2082']), JSON.stringify(REAL_2082), 'BS 2082 month lengths are the real ones');
+// 2084–2087 were a day out until 2026-12-05 (e.g. 2084 was 366 days instead of
+// the published 365). Locked against the panchanga and the workbook lookup.
+const REAL_2084 = [31, 31, 32, 31, 31, 30, 30, 30, 29, 30, 30, 30];
+const REAL_2085 = [31, 32, 31, 32, 30, 31, 30, 30, 29, 30, 30, 30];
+const REAL_2086 = [30, 32, 31, 32, 31, 30, 30, 30, 29, 30, 30, 30];
+const REAL_2087 = [31, 31, 32, 31, 31, 31, 30, 29, 30, 30, 30, 30];
+eq(JSON.stringify(cal.BS_CALENDAR_DATA['2084']), JSON.stringify(REAL_2084), 'BS 2084 month lengths are the real ones (365 days)');
+eq(JSON.stringify(cal.BS_CALENDAR_DATA['2085']), JSON.stringify(REAL_2085), 'BS 2085 month lengths are the real ones (366 days)');
+eq(JSON.stringify(cal.BS_CALENDAR_DATA['2086']), JSON.stringify(REAL_2086), 'BS 2086 month lengths are the real ones (365 days)');
+eq(JSON.stringify(cal.BS_CALENDAR_DATA['2087']), JSON.stringify(REAL_2087), 'BS 2087 month lengths are the real ones (366 days)');
+eq(cal.bsToAD('2084-01-01'), '2027-04-14', 'BS 2084-01-01 = AD 2027-04-14 (Nepali New Year 2084)');
+eq(cal.bsToAD('2084-12-30'), '2028-04-12', 'BS 2084-12-30 = AD 2028-04-12 (2084 is 365 days)');
 
 let yearsChecked = 0, monthsChecked = 0, badLengths = [];
 for (const y of Object.keys(cal.BS_CALENDAR_DATA)) {
@@ -205,41 +217,67 @@ ok(/require\(['"]\.\/bs-calendar['"]\)/.test(importSrc),
 // ──────────────────────────────────────────────────────────────
 hr('7. The workbook\'s own BS↔AD lookup agrees with the table');
 // ──────────────────────────────────────────────────────────────
-const wbPath = path.join(ROOT, 'Dairy_Accounts_Professional.xlsx');
-if (!fs.existsSync(wbPath)) {
-    console.log('  (skipped — workbook not present)');
+// The operator renames the master workbook ("… 76.xlsx", "… 77.xlsx"); find
+// whichever copy is in the project root instead of a hard-coded name, otherwise
+// this whole check silently skips — which is how the 2084 drift survived.
+const wbCandidates = (() => {
+    try {
+        return fs.readdirSync(ROOT)
+            .filter(f => /^Dairy_Accounts_Professional.*\.xlsx$/i.test(f) && !f.startsWith('~$'))
+            .map(f => path.join(ROOT, f))
+            .sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
+    } catch (e) {
+        return [];
+    }
+})();
+const wbPath = wbCandidates[0] || null;
+if (!wbPath) {
+    console.log('  (skipped — no Dairy_Accounts_Professional*.xlsx in the project root)');
 } else {
+    console.log(`  (workbook: ${path.basename(wbPath)})`);
     const XLSX = require(path.join(ROOT, 'node_modules', 'xlsx'));
     try {
         const wb = XLSX.readFile(wbPath);
         const rows = XLSX.utils.sheet_to_json(wb.Sheets['BS_AD_Lookup'] || {}, { header: 1, defval: '', raw: false });
-        const sampled = rows.slice(1).filter(r => String(r[0]).startsWith('2083/') || String(r[0]).startsWith('2082/'));
+        const serialToAD = (n) => {
+            const d = new Date(Math.round((n - 25569) * 86400000));
+            return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
+        };
+        const sampled = rows.slice(1).filter(r => /^20(8[2-9]|90)\//.test(String(r[0])));
         let mismatches = 0;
         let checked = 0;
         for (const r of sampled) {
             const bsDate = String(r[0]).replace(/\//g, '-');
-            const adDate = String(r[1]).trim();
-            if (!cal.validateBSDate(bsDate).valid || !/^\d{4}-\d{2}-\d{2}$/.test(adDate)) continue;
+            if (!cal.validateBSDate(bsDate).valid) continue;
+            // Column B holds real Excel date serials, not text.
+            const adDate = typeof r[1] === 'number' ? serialToAD(r[1]) : String(r[1]).trim();
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(adDate)) continue;
             checked++;
             if (cal.bsToAD(bsDate) !== adDate) {
                 mismatches++;
                 if (mismatches <= 3) failures.push(`  workbook lookup ${bsDate} = ${adDate}, app says ${cal.bsToAD(bsDate)}`);
             }
         }
-        ok(checked > 600 && mismatches === 0,
-            `the app agrees with the workbook's BS_AD_Lookup on all ${checked} sampled days of 2082–2083`,
+        ok(checked > 2000 && mismatches === 0,
+            `the app agrees with the workbook's BS_AD_Lookup on all ${checked} sampled days of 2082–2090`,
             `${mismatches} mismatch(es)`);
-        // Month lengths implied by the workbook.
-        const byMonth = {};
-        for (const r of rows.slice(1)) {
-            const s = String(r[0]);
-            if (!s.startsWith('2083/')) continue;
-            const mm = s.slice(5, 7);
-            byMonth[mm] = (byMonth[mm] || 0) + 1;
-        }
-        const workbookLengths = Object.keys(byMonth).sort().map(k => byMonth[k]);
-        eq(JSON.stringify(workbookLengths), JSON.stringify(REAL_2083),
+        // Month lengths implied by the workbook, year by year.
+        const monthLengths = (year) => {
+            const byMonth = {};
+            for (const r of rows.slice(1)) {
+                const s = String(r[0]);
+                if (!s.startsWith(`${year}/`)) continue;
+                const mm = s.slice(5, 7);
+                byMonth[mm] = Math.max(byMonth[mm] || 0, Number(s.slice(8, 10)) || 0);
+            }
+            return Object.keys(byMonth).sort().map(k => byMonth[k]);
+        };
+        eq(JSON.stringify(monthLengths(2083)), JSON.stringify(REAL_2083),
             'the workbook\'s 2083 month lengths equal the app\'s table');
+        eq(JSON.stringify(monthLengths(2084)), JSON.stringify(REAL_2084),
+            'the workbook\'s 2084 month lengths equal the app\'s table');
+        eq(JSON.stringify(monthLengths(2085)), JSON.stringify(REAL_2085),
+            'the workbook\'s 2085 month lengths equal the app\'s table');
     } catch (e) {
         ok(false, 'the workbook BS_AD_Lookup sheet could be read', e.message);
     }

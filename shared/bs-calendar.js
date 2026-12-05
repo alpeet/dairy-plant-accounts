@@ -9,10 +9,17 @@
  * 2083-06-31 = AD 2026-10-17 — and every AD↔BS conversion drifted after Jestha.
  *
  * Data: nepali-date-converter 3.4.0 calendar (BS 2000–2090), cross-checked
- * against the workbook's own BS_AD_Lookup sheet for BS 2083:
- *   2083: [31, 31, 32, 31, 31, 31, 30, 29, 30, 29, 30, 30]
+ * against the workbook's own BS_AD_Lookup sheet and published patro data.
  * BS 2083-01-01 = AD 2026-04-14 (Nepali New Year). Do not edit a single month
  * by hand — scripts/audit/test-bs-calendar.js verifies the whole table.
+ *
+ * 2084–2087 were corrected on 2026-12-05: the imported table had 2084 as 366
+ * days (Jestha 32 / Ashadh 31 / Shrawan 32 / Chaitra 31) where the panchanga —
+ * and the workbook's continuous BS_AD_Lookup — gives 365 days (31/31/32/31/31/
+ * 30/30/30/29/30/30/30, 14 Apr 2027 – 12 Apr 2028). Every BS→AD conversion
+ * from 2084-01-01 onward was therefore a day out. 2085–2087 carried the same
+ * kind of drift. The test now compares every sampled day of 2082–2090 with the
+ * workbook, so a future edit cannot quietly reintroduce it.
  *
  * Dates are stored as 'YYYY-MM-DD' BS strings. Never run strftime()/new Date()
  * on them; compare strings and walk this table instead.
@@ -103,10 +110,10 @@ const BS_CALENDAR_DATA = {
     2081: [31, 32, 31, 32, 31, 30, 30, 30, 29, 30, 29, 31],
     2082: [31, 31, 32, 31, 31, 31, 30, 29, 30, 29, 30, 30],
     2083: [31, 31, 32, 31, 31, 31, 30, 29, 30, 29, 30, 30],
-    2084: [31, 32, 31, 32, 31, 30, 30, 30, 29, 29, 30, 31],
-    2085: [30, 32, 31, 32, 31, 30, 30, 30, 29, 30, 29, 31],
-    2086: [31, 31, 32, 31, 31, 31, 30, 29, 30, 29, 30, 30],
-    2087: [31, 31, 32, 31, 31, 31, 30, 30, 29, 30, 30, 30],
+    2084: [31, 31, 32, 31, 31, 30, 30, 30, 29, 30, 30, 30],
+    2085: [31, 32, 31, 32, 30, 31, 30, 30, 29, 30, 30, 30],
+    2086: [30, 32, 31, 32, 31, 30, 30, 30, 29, 30, 30, 30],
+    2087: [31, 31, 32, 31, 31, 31, 30, 29, 30, 30, 30, 30],
     2088: [30, 31, 32, 32, 30, 31, 30, 30, 29, 30, 30, 30],
     2089: [30, 32, 31, 32, 31, 30, 30, 30, 29, 30, 30, 30],
     2090: [30, 32, 31, 32, 31, 30, 30, 30, 29, 30, 30, 30],
