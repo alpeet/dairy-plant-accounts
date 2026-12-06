@@ -50,6 +50,15 @@ services:
         value: admin123
       - key: DB_DIR
         value: /opt/render/project/src/data
+      # The hosted mirror's accounts are managed from the desktop app, never
+      # from a public sign-up form.
+      - key: DISABLE_REGISTRATION
+        value: "1"
+      # Shared secret for the desktop → mirror snapshot publish
+      # (scripts/sync/publish-snapshot.js). Set the SAME value here and in the
+      # publishing computer's environment; leave it blank to disable ingest.
+      - key: MOBILE_SYNC_TOKEN
+        sync: false
       # Excel data lives on the persistent disk and survives restarts.
       # To refresh from an updated Excel file: log in → Settings →
       # "Update Data from Excel (Dairy Account Pro)" and upload the workbook.

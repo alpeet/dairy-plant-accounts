@@ -485,7 +485,11 @@ function getReceivables(db) {
         FROM parties p
         LEFT JOIN ledger_entries le ON le.party_id = p.id
         GROUP BY p.id
-        HAVING balance > 0.005
+        -- The computed balance, spelled out: ledger_entries has its own
+        -- "balance" column, so a bare HAVING balance was resolved to that
+        -- column (undefined for an aggregate) and listed settled parties as
+        -- outstanding while dropping real ones. The formula is unchanged.
+        HAVING (p.opening_balance + COALESCE(SUM(le.debit), 0) - COALESCE(SUM(le.credit), 0)) > 0.005
         ORDER BY balance DESC
     `).all();
 }
@@ -503,7 +507,7 @@ function getPayables(db) {
         FROM parties p
         LEFT JOIN ledger_entries le ON le.party_id = p.id
         GROUP BY p.id
-        HAVING balance < -0.005
+        HAVING (p.opening_balance + COALESCE(SUM(le.debit), 0) - COALESCE(SUM(le.credit), 0)) < -0.005
         ORDER BY balance ASC
     `).all();
 }

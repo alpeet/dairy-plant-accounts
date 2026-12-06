@@ -719,12 +719,39 @@ CREATE TABLE IF NOT EXISTS users (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     username TEXT NOT NULL UNIQUE,
     password_hash TEXT NOT NULL,
-    role TEXT NOT NULL DEFAULT 'operator' CHECK(role IN ('admin', 'operator', 'accountant', 'staff', 'agent')),
+    role TEXT NOT NULL DEFAULT 'operator' CHECK(role IN ('admin', 'operator', 'accountant', 'staff', 'agent', 'viewer')),
     assigned_route_id INTEGER DEFAULT NULL,
     is_active INTEGER NOT NULL DEFAULT 1,
     created_at TEXT DEFAULT (datetime('now', 'localtime')),
     updated_at TEXT DEFAULT (datetime('now', 'localtime')),
     FOREIGN KEY (assigned_route_id) REFERENCES routes(id)
+);
+
+-- ============================================================
+-- SESSIONS (login tokens that survive a server restart)
+-- Additive: no accounting data. See shared/operations/sessions.js
+-- ============================================================
+CREATE TABLE IF NOT EXISTS sessions (
+    token TEXT PRIMARY KEY,
+    created_at INTEGER NOT NULL,
+    ttl_ms INTEGER NOT NULL,
+    user_id INTEGER DEFAULT NULL,
+    role TEXT DEFAULT NULL,
+    username TEXT DEFAULT NULL,
+    remember_me INTEGER NOT NULL DEFAULT 0
+);
+
+-- ============================================================
+-- SYNC STATE (last published mobile snapshot)
+-- Additive: one row describing where the read-only mirror's data came from.
+-- ============================================================
+CREATE TABLE IF NOT EXISTS sync_state (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    published_at TEXT DEFAULT '',
+    data_as_of_bs TEXT DEFAULT '',
+    revision INTEGER DEFAULT 0,
+    source TEXT DEFAULT '',
+    checksum TEXT DEFAULT ''
 );
 
 -- ============================================================

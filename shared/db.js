@@ -238,10 +238,11 @@ function runMigrations(db) {
     }
 
     // Migration 8: Update users role CHECK to include accountant, staff, agent
+    // (and the read-only 'viewer' role used by the mobile app)
     db.pragma('foreign_keys = OFF');
     try {
         db.prepare(
-            "INSERT INTO users (username, password_hash, role) VALUES ('_migration_test_', '_test_', 'accountant')"
+            "INSERT INTO users (username, password_hash, role) VALUES ('_migration_test_', '_test_', 'viewer')"
         ).run();
         db.prepare("DELETE FROM users WHERE username = '_migration_test_'").run();
     } catch (e) {
@@ -254,7 +255,7 @@ function runMigrations(db) {
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     username TEXT NOT NULL UNIQUE,
                     password_hash TEXT NOT NULL,
-                    role TEXT NOT NULL DEFAULT 'operator' CHECK(role IN ('admin', 'operator', 'accountant', 'staff', 'agent')),
+                    role TEXT NOT NULL DEFAULT 'operator' CHECK(role IN ('admin', 'operator', 'accountant', 'staff', 'agent', 'viewer')),
                     assigned_route_id INTEGER DEFAULT NULL,
                     is_active INTEGER NOT NULL DEFAULT 1,
                     created_at TEXT DEFAULT (datetime('now', 'localtime')),
@@ -262,7 +263,7 @@ function runMigrations(db) {
                     FOREIGN KEY (assigned_route_id) REFERENCES routes(id)
                 );
                 INSERT INTO users_new SELECT id, username, password_hash, 
-                    CASE WHEN role IN ('admin','operator','accountant','staff','agent') THEN role ELSE 'operator' END,
+                    CASE WHEN role IN ('admin','operator','accountant','staff','agent','viewer') THEN role ELSE 'operator' END,
                     assigned_route_id, is_active, created_at, updated_at 
                 FROM users;
                 DROP TABLE users;
@@ -274,6 +275,27 @@ function runMigrations(db) {
         }
     }
     db.pragma('foreign_keys = ON');
+
+    // Migration 8b: Mobile read-only mirror support — TWO additive tables only.
+    //   sessions   : login tokens that survive a server restart (no accounting data)
+    //   sync_state : the last published snapshot's timestamp / BS data date / revision
+    // No existing table is altered by this migration.
+    try {
+        const { ensureSessionTable } = require('./operations/sessions');
+        ensureSessionTable(db);
+        db.exec(`
+            CREATE TABLE IF NOT EXISTS sync_state (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                published_at TEXT DEFAULT '',
+                data_as_of_bs TEXT DEFAULT '',
+                revision INTEGER DEFAULT 0,
+                source TEXT DEFAULT '',
+                checksum TEXT DEFAULT ''
+            );
+        `);
+    } catch (e8b) {
+        console.log('Migration 8b (mobile sessions/sync_state) skipped:', e8b.message);
+    }
 
     // Migration 9: Normalize date delimiters — replace / with - in all date columns
     const dateTables = [

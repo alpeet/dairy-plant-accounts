@@ -121,7 +121,10 @@ function createUser(db, { username, password, role } = {}) {
         return { success: false, error: `Password must be at least ${MIN_PASSWORD_LENGTH} characters` };
     }
 
-    const VALID_ROLES = ['admin', 'operator', 'accountant', 'staff', 'agent'];
+    // 'viewer' is the read-only role used by the mobile / iPhone app: it can
+    // read every report but sits below 'agent' in the role hierarchy, so every
+    // write route (requireRole('operator') and up) rejects it.
+    const VALID_ROLES = ['admin', 'operator', 'accountant', 'staff', 'agent', 'viewer'];
     const userRole = VALID_ROLES.includes(role) ? role : 'operator';
 
     try {

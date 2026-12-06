@@ -57,6 +57,35 @@ const app = express();
 const PORT = parseInt(process.env.PORT, 10) || 3000;
 const HOST = process.env.HOST || '0.0.0.0';
 
+// Behind Render's (or any) reverse proxy: trust exactly one hop so req.secure /
+// req.protocol reflect the real HTTPS request. Without this a secure cookie is
+// never set on the live HTTPS site.
+app.set('trust proxy', 1);
+
+/** True when this request arrived over HTTPS (directly or via one proxy hop). */
+function isHttpsRequest(req) {
+    if (req.secure) return true;
+    const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+    return proto === 'https';
+}
+
+/**
+ * Cookie options for a login token.
+ *   httpOnly            — JavaScript can never read it
+ *   secure (on HTTPS)   — never sent over plain HTTP
+ *   SameSite=Strict     — mobile app (its own origin, no cross-site links)
+ *   SameSite=Lax        — desktop web app (keeps normal navigation working)
+ */
+function sessionCookieOptions(req, ttlMs, mobile) {
+    return {
+        httpOnly: true,
+        sameSite: mobile ? 'strict' : 'lax',
+        secure: isHttpsRequest(req),
+        maxAge: ttlMs,
+        path: '/'
+    };
+}
+
 // ──────────────────────────────────────────────────────────────
 // Authentication Configuration
 // ──────────────────────────────────────────────────────────────
@@ -68,9 +97,17 @@ const AUTH_USERNAME = process.env.AUTH_USERNAME || 'admin';
 // hash are detected by shared/auth.js and forced to change it at login.
 const AUTH_PASSWORD = process.env.AUTH_PASSWORD || null;
 
-// In-memory token store (for single-user / small deployment)
-// Tokens expire based on the session type
-const tokenStore = new Map();
+// Session token store. The Map API is kept unchanged, but once the database is
+// open it is backed by the additive `sessions` table so a restart (deploy, host
+// sleep/wake) does not log the phone or the office out.
+let sessionStoreImpl = new Map();
+const tokenStore = {
+    has: (token) => sessionStoreImpl.has(token),
+    get: (token) => sessionStoreImpl.get(token),
+    set: (token, data) => { sessionStoreImpl.set(token, data); return tokenStore; },
+    delete: (token) => { sessionStoreImpl.delete(token); return tokenStore; },
+    get size() { return sessionStoreImpl.size; }
+};
 const SESSION_TTL_MS = 24 * 60 * 60 * 1000;      // 24 hours — "session" mode (browser session)
 const REMEMBER_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days — "remember me" mode
 
@@ -192,6 +229,23 @@ try {
     process.exit(1);
 }
 
+// ── Persistent sessions (additive `sessions` table) ──
+// Restores any unexpired tokens written by a previous run and prunes stale ones.
+try {
+    const { createSessionStore } = require('./shared/operations/sessions');
+    const persisted = createSessionStore(db);
+    persisted.prune();
+    let restored = 0;
+    try {
+        const rows = db.prepare('SELECT token FROM sessions').all();
+        for (const r of rows) if (persisted.get(r.token)) restored++;
+    } catch (e) { /* ignore */ }
+    sessionStoreImpl = persisted;
+    if (restored) console.log(`  🔑 ${restored} session(s) restored from the database`);
+} catch (e) {
+    console.warn('  ⚠️ Persistent sessions unavailable, using in-memory only:', e.message);
+}
+
 // ──────────────────────────────────────────────────────────────
 // Password Hashing (shared module — Node built-in crypto, no external deps)
 // ──────────────────────────────────────────────────────────────
@@ -278,6 +332,10 @@ ensureAdminUser();
 app.post('/api/auth/login', (req, res) => {
     const { username, password, remember_me } = req.body || {};
     const tokenTtl = remember_me ? REMEMBER_TTL_MS : SESSION_TTL_MS;
+    // The mobile app logs in through this same endpoint with mobile_client:true.
+    // It then holds the httpOnly cookie ONLY — the token is never returned to
+    // it, so no token can end up in localStorage on the phone.
+    const mobileClient = !!(req.body && req.body.mobile_client);
 
     // #4 Brute-force protection: block the username after repeated failures
     if (isLoginThrottled(username)) {
@@ -305,12 +363,7 @@ app.post('/api/auth/login', (req, res) => {
         if (hashMatchesEnv || hashIsDefault) {
             const token = crypto.randomBytes(32).toString('hex');
             tokenStore.set(token, { createdAt: Date.now(), ttlMs: tokenTtl, role: 'admin', username: AUTH_USERNAME, rememberMe: !!remember_me });
-            res.cookie('auth_token', token, {
-                httpOnly: true,
-                sameSite: 'lax',
-                maxAge: tokenTtl,
-                path: '/',
-            });
+            res.cookie('auth_token', token, sessionCookieOptions(req, tokenTtl, mobileClient));
             // Update password hash in DB if it doesn't match (env var changed)
             if (!envUser || !auth.verifyPassword(password, envUser.password_hash)) {
                 const hashed = auth.hashPassword(password);
@@ -325,7 +378,10 @@ app.post('/api/auth/login', (req, res) => {
             recordLoginAttempt(username, true);
             return res.json({
                 success: true,
-                data: { message: 'Login successful', mustChangePassword, token, rememberMe: !!remember_me }
+                data: Object.assign(
+                    { message: 'Login successful', mustChangePassword, rememberMe: !!remember_me },
+                    mobileClient ? {} : { token }
+                )
             });
         }
         // Fall through to the database user check — the env password is no
@@ -337,17 +393,15 @@ app.post('/api/auth/login', (req, res) => {
     if (user && user.is_active && auth.verifyPassword(password, user.password_hash)) {
         const token = crypto.randomBytes(32).toString('hex');
         tokenStore.set(token, { createdAt: Date.now(), ttlMs: tokenTtl, userId: user.id, role: user.role, rememberMe: !!remember_me });
-        res.cookie('auth_token', token, {
-            httpOnly: true,
-            sameSite: 'lax',
-            maxAge: tokenTtl,
-            path: '/',
-        });
+        res.cookie('auth_token', token, sessionCookieOptions(req, tokenTtl, mobileClient));
         const mustChangePassword = auth.isDefaultPassword(user.password_hash);
         recordLoginAttempt(username, true);
         return res.json({
             success: true,
-            data: { message: 'Login successful', mustChangePassword, token }
+            data: Object.assign(
+                { message: 'Login successful', mustChangePassword },
+                mobileClient ? {} : { token }
+            )
         });
     }
 
@@ -611,6 +665,11 @@ app.post('/api/auth/users/change-password', (req, res) => {
 // "Create New Account" button work on a fresh Render deployment without
 // leaving permanent open registration on an established database.
 app.post('/api/auth/register', (req, res) => {
+    // A hosted mirror closes public account creation outright: its accounts are
+    // managed from the desktop app, never from a public URL.
+    if (process.env.DISABLE_REGISTRATION === '1' || process.env.DISABLE_REGISTRATION === 'true') {
+        return res.status(403).json({ success: false, error: 'Account creation is disabled on this server. Please contact your administrator.' });
+    }
     // Allow public registration only on a fresh install (no operator/staff/etc yet)
     const nonAdminCount = (() => {
         try {
@@ -812,7 +871,8 @@ function requireAuth(req, res, next) {
  * requireAuth may not have set req.user, like /api/auth/users/* routes).
  */
 function requireRole(minRole) {
-    const hierarchy = { agent: 1, staff: 2, operator: 3, accountant: 4, admin: 5 };
+    // 'viewer' (0) is the read-only mobile role: below every write level.
+    const hierarchy = { viewer: 0, agent: 1, staff: 2, operator: 3, accountant: 4, admin: 5 };
     return (req, res, next) => {
         // req.user is set by requireAuth and always reflects the CURRENT
         // database row (deleted users never get this far). The token fallback
@@ -854,6 +914,11 @@ function requireRole(minRole) {
 }
 
 function webAuthRedirect(req, res, next) {
+    // /m is the mobile app: it authenticates itself and shows its own login
+    // screen, so the desktop redirect must not take it to /login.
+    if (req.path === '/m' || req.path.startsWith('/m/')) {
+        return next();
+    }
     if (req.path === '/login' || req.path.startsWith('/api/') || req.path.startsWith('/assets/')) {
         return next();
     }
@@ -875,6 +940,111 @@ try {
 } catch (e) { /* fall back to 'unknown' */ }
 app.get('/api/version', (req, res) => {
     res.json({ success: true, data: { version: APP_VERSION } });
+});
+
+// ──────────────────────────────────────────────────────────────
+// Desktop → cloud snapshot ingest (read-only mirror)
+// ──────────────────────────────────────────────────────────────
+// Registered BEFORE requireAuth (a publish job has no interactive login).
+// Protected by a shared secret (MOBILE_SYNC_TOKEN). The whole database is
+// replaced atomically — no row is merged, so a duplicate transaction is
+// impossible. If the upload fails any check, the previous snapshot keeps
+// serving and nothing changes.
+app.post('/api/sync/ingest', async (req, res) => {
+    const expected = process.env.MOBILE_SYNC_TOKEN || '';
+    if (!expected) {
+        return res.status(503).json({ success: false, error: 'Snapshot ingest is not configured on this server (MOBILE_SYNC_TOKEN is not set).' });
+    }
+    const provided = String(req.headers['x-sync-token'] || '');
+    const a = Buffer.from(provided);
+    const b = Buffer.from(expected);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+        return res.status(401).json({ success: false, error: 'Invalid sync token' });
+    }
+
+    const { fileBase64, checksum, dataAsOfBs, source } = req.body || {};
+    if (!fileBase64) {
+        return res.status(400).json({ success: false, error: 'fileBase64 is required' });
+    }
+
+    let tmpPath = null;
+    let src = null;
+    try {
+        const Database = require('better-sqlite3');
+        const buf = Buffer.from(fileBase64, 'base64');
+        if (buf.length === 0) {
+            return res.status(400).json({ success: false, error: 'Uploaded snapshot is empty' });
+        }
+        const actual = crypto.createHash('sha256').update(buf).digest('hex');
+        if (checksum && String(checksum).toLowerCase() !== actual) {
+            return res.status(400).json({ success: false, error: 'Checksum mismatch — the upload is incomplete or was altered. Previous snapshot is still serving.' });
+        }
+
+        tmpPath = path.join(dbDir, `snapshot-ingest-${Date.now()}.tmp`);
+        fs.writeFileSync(tmpPath, buf);
+
+        // Verify the upload BEFORE it can reach the live file.
+        const probe = new Database(tmpPath, { readonly: true, fileMustExist: true });
+        let integrity;
+        try {
+            integrity = probe.pragma('integrity_check', { simple: true });
+            // The snapshot must at least be this application's database.
+            probe.prepare('SELECT COUNT(*) AS c FROM parties').get();
+            probe.prepare('SELECT COUNT(*) AS c FROM ledger_entries').get();
+        } finally {
+            probe.close();
+        }
+        if (String(integrity || '').toLowerCase() !== 'ok') {
+            fs.unlinkSync(tmpPath); tmpPath = null;
+            return res.status(400).json({ success: false, error: `Snapshot failed SQLite integrity_check (${integrity}). Previous snapshot is still serving.` });
+        }
+
+        // Keep the mirror's own logins across a snapshot replacement — a publish
+        // must not sign the phone (or the owner) out.
+        let keepSessions = [];
+        try { keepSessions = db.prepare('SELECT * FROM sessions').all(); } catch (e) { keepSessions = []; }
+
+        // Copy the verified snapshot into the live database through SQLite's own
+        // backup API (a consistent page copy), never by renaming a file that an
+        // open connection is reading.
+        src = new Database(tmpPath, { readonly: true, fileMustExist: true });
+        await src.backup(dbPath);
+        src.close(); src = null;
+        fs.unlinkSync(tmpPath); tmpPath = null;
+
+        try {
+            db.prepare('DELETE FROM sessions').run();
+            const ins = db.prepare('INSERT OR REPLACE INTO sessions (token, created_at, ttl_ms, user_id, role, username, remember_me) VALUES (?,?,?,?,?,?,?)');
+            for (const s of keepSessions) ins.run(s.token, s.created_at, s.ttl_ms, s.user_id, s.role, s.username, s.remember_me);
+        } catch (e) { /* sessions are rebuilt on next login anyway */ }
+
+        const revision = (() => {
+            try {
+                const row = db.prepare('SELECT revision FROM sync_state WHERE id = 1').get();
+                return row ? (Number(row.revision) || 0) + 1 : 1;
+            } catch (e) { return 1; }
+        })();
+        const publishedAt = new Date().toISOString();
+        try {
+            db.prepare(`INSERT INTO sync_state (id, published_at, data_as_of_bs, revision, source, checksum)
+                        VALUES (1, ?, ?, ?, ?, ?)
+                        ON CONFLICT(id) DO UPDATE SET
+                            published_at = excluded.published_at,
+                            data_as_of_bs = excluded.data_as_of_bs,
+                            revision = excluded.revision,
+                            source = excluded.source,
+                            checksum = excluded.checksum`)
+                .run(publishedAt, String(dataAsOfBs || ''), revision, String(source || ''), actual);
+        } catch (e) { console.warn('  ⚠️ sync_state not recorded:', e.message); }
+
+        console.log(`  📱 Snapshot ingested: revision ${revision}, data as of ${dataAsOfBs || 'unknown'}`);
+        return res.json({ success: true, data: { revision, published_at: publishedAt, data_as_of_bs: dataAsOfBs || '', checksum: actual } });
+    } catch (err) {
+        if (src) { try { src.close(); } catch (e) { /* ignore */ } }
+        if (tmpPath) { try { fs.unlinkSync(tmpPath); } catch (e) { /* ignore */ } }
+        console.error('Snapshot ingest failed:', err.message);
+        return res.status(500).json({ success: false, error: 'Snapshot ingest failed. Previous snapshot is still serving. (' + err.message + ')' });
+    }
 });
 
 app.use(requireAuth);
@@ -930,6 +1100,56 @@ app.post('/api/dashboard', (req, res) => {
 // Global search across all modules (read-only)
 app.post('/api/search', (req, res) => {
     res.json(safeRun(() => ops.globalSearch(db, req.body || {})));
+});
+
+// ──────────────────────────────────────────────────────────────
+// Mobile (iPhone / Home-Screen PWA) — READ-ONLY views
+// ──────────────────────────────────────────────────────────────
+// Every endpoint below is a GET-equivalent read served from the SAME
+// operations as the desktop screens. There is deliberately no mobile write
+// endpoint: the phone cannot alter a single accounting row.
+const mobileOps = require('./shared/operations/mobile');
+
+app.post('/api/mobile/summary', (req, res) => {
+    res.json(safeRun(() => mobileOps.mobileSummary(db)));
+});
+
+app.post('/api/mobile/parties', (req, res) => {
+    const body = req.body || {};
+    res.json(safeRun(() => mobileOps.mobileSearchParties(db, {
+        query: body.query, type: body.type, limit: body.limit
+    })));
+});
+
+app.post('/api/mobile/party', (req, res) => {
+    const body = req.body || {};
+    if (!body.party_id) {
+        return res.status(400).json({ success: false, error: 'party_id is required' });
+    }
+    res.json(safeRun(() => mobileOps.mobilePartyView(db, {
+        party_id: body.party_id,
+        from_date: body.from_date,
+        to_date: body.to_date,
+        transaction_type: body.transaction_type,
+        source: body.source,
+        reference: body.reference,
+        milk_type: body.milk_type,
+        shift: body.shift
+    })));
+});
+
+app.post('/api/mobile/receivables', (req, res) => {
+    const body = req.body || {};
+    res.json(safeRun(() => mobileOps.mobileReceivables(db, { as_of_date: body.as_of_date })));
+});
+
+app.post('/api/mobile/payables', (req, res) => {
+    const body = req.body || {};
+    res.json(safeRun(() => mobileOps.mobilePayables(db, { as_of_date: body.as_of_date })));
+});
+
+app.post('/api/mobile/sync-state', (req, res) => {
+    res.json(safeRun(() => mobileOps.mobileSyncState(db)));
 });
 
 // ──────────────────────────────────────────────────────────────
@@ -2533,6 +2753,15 @@ app.post('/api/print-pdf', (req, res) => {
 app.get('/login', (req, res) => {
     res.sendFile(path.join(__dirname, 'renderer', 'login.html'));
 });
+
+// ── Mobile app (iPhone / Home-Screen PWA) ──
+// Served from /m/ so the service worker's scope covers the whole app. It
+// authenticates with the same httpOnly cookie and holds no token in storage.
+const MOBILE_DIR = path.join(__dirname, 'renderer', 'mobile');
+app.get('/m', (req, res) => {
+    res.sendFile(path.join(MOBILE_DIR, 'index.html'));
+});
+app.use('/m', express.static(MOBILE_DIR, { index: false, maxAge: '1h' }));
 
 app.use(express.static(path.join(__dirname, 'renderer'), { index: false }));
 
