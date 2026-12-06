@@ -14,9 +14,14 @@ Your Mac's local address on the current network is **`192.168.100.210`**.
    cd "/Users/sushilgautam/Desktop/6+/dairy-plant-accounts"
    npm start
    ```
-2. Create the phone account (run once, **after** the server has started at least
-   once since updating to 1.4.78 — that startup adds the `viewer` role). This is
-   also the account the hosted copy will use after the first publish:
+2. Create the phone account: sign in as **admin** → **Settings → User Management
+   → Create New User**, enter a username (e.g. `mobile`), a password of 8+
+   characters, and choose **Viewer (read-only — mobile / statements only)**.
+   A Viewer can read every report and statement but cannot add, edit or delete
+   anything. This same account is carried to the hosted copy by the first publish.
+
+   *Fallback if User Management is unavailable:* run this on the Mac once (the
+   server must have started at least once on 1.4.78+ so the role exists):
    ```bash
    node -e "
    const Database=require('better-sqlite3');const auth=require('./shared/auth');
@@ -25,7 +30,6 @@ Your Mac's local address on the current network is **`192.168.100.210`**.
    console.log('mobile account created');
    "
    ```
-   (Use a password of 8+ characters you are happy to type on a phone.)
 3. On the iPhone, connect to the **same Wi-Fi**, open **Safari**, and go to:
    ```
    http://192.168.100.210:3000/m
@@ -122,7 +126,7 @@ deactivating or deleting the `mobile` user.
 | Symptom | Cause / fix |
 |---|---|
 | `http://192.168.100.210:3000/m` does not load | Mac asleep or off Wi-Fi; phone on a different network; or the server is not running (`npm start`) |
-| Login says "invalid username or password" | Account not created, or created before the 1.4.78 restart; re-run the command in §A.2 |
+| Login says "invalid username or password" | Account not created yet, or the password differs; create it in Settings → User Management as **Viewer**, or re-run the fallback command in §A.2 |
 | Phone shows old numbers | Run `node scripts/sync/publish-snapshot.js`; check the banner's "Data as of" date |
 | `Snapshot ingest is not configured` | `MOBILE_SYNC_TOKEN` missing in the Render environment |
 | `401 Invalid sync token` | The token in `.env` differs from Render's |

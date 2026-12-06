@@ -559,19 +559,15 @@ app.post('/api/auth/users/create', requireRole('admin'), (req, res) => {
         return res.json({ success: false, error: `Password must be at least ${auth.MIN_PASSWORD_LENGTH} characters` });
     }
 
-    const userRole = (role === 'admin' || role === 'operator') ? role : 'operator';
-
-    try {
-        const existing = db.prepare("SELECT id FROM users WHERE username = ?").get(username);
-        if (existing) {
-            return res.json({ success: false, error: 'Username already exists' });
-        }
-        const hashed = auth.hashPassword(password);
-        db.prepare("INSERT INTO users (username, password_hash, role) VALUES (?, ?, ?)").run(username, hashed, userRole);
-        return res.json({ success: true, data: { message: `User '${username}' created successfully` } });
-    } catch (err) {
-        return res.json({ success: false, error: err.message });
+    // One user-creation path for web and desktop: shared/auth validates the
+    // role against VALID_ROLES (admin, operator, accountant, staff, agent,
+    // viewer) so a read-only 'viewer' account can actually be created here
+    // instead of being silently downgraded to 'operator'.
+    const result = auth.createUser(db, { username, password, role });
+    if (!result.success) {
+        return res.json({ success: false, error: result.error });
     }
+    return res.json({ success: true, data: { message: `User '${username}' created successfully`, user: result.data } });
 });
 
 // POST /api/auth/users/delete — Delete a user (admin only)

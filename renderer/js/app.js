@@ -101,6 +101,7 @@ let currentPage = 'dashboard';
  * Higher index = more privileged.
  */
 const ROLE_HIERARCHY = {
+    'viewer': 0,   // read-only: reports and statements only
     'agent': 0,
     'staff': 1,
     'operator': 2,

@@ -774,7 +774,14 @@ function showCreateUserModal() {
                     <select class="form-control" name="role">
                         <option value="operator">Operator</option>
                         <option value="admin">Admin</option>
+                        <option value="accountant">Accountant</option>
+                        <option value="staff">Staff</option>
+                        <option value="agent">Agent</option>
+                        <option value="viewer">Viewer (read-only — mobile / statements only)</option>
                     </select>
+                    <div style="margin-top:6px;font-size:12px;color:var(--text-light)">
+                        Viewer can read reports, statements and balances but cannot add, edit or delete anything.
+                    </div>
                 </div>
                 <div style="margin-top:16px;display:flex;gap:8px;justify-content:flex-end">
                     <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
