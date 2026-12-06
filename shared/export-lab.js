@@ -16,6 +16,7 @@ const path = require('path');
 const fs = require('fs');
 
 const lab = require('./operations/lab');
+const { addChartsToWorkbook } = require('./xlsx-charts');
 
 const COLUMNS = {
     samples: [
@@ -88,6 +89,100 @@ const COLUMNS = {
         ['approval_status', 'Approval'], ['reviewed_by', 'Reviewed By'], ['review_note', 'Review Note']
     ]
 };
+
+/**
+ * The supplier quality comparison charts, in the order the screen draws them:
+ * average fat, average SNF, Gerber vs analyser, average total solids.
+ */
+const SUPPLIER_CHARTS = [
+    {
+        title: 'Average fat % by supplier', colour: '1D4ED8',
+        series: [{ label: 'Avg Fat %', key: 'avg_fat', colour: '1D4ED8' }]
+    },
+    {
+        title: 'Average SNF % by supplier', colour: '15803D',
+        series: [{ label: 'Avg SNF %', key: 'avg_snf', colour: '15803D' }]
+    },
+    {
+        title: 'Average fat — Gerber vs analyser', colour: '1D4ED8',
+        series: [
+            { label: 'Gerber Fat %', key: 'avg_gerber_fat', colour: '1D4ED8' },
+            { label: 'Analyser Fat %', key: 'avg_analyser_fat', colour: 'D97706' }
+        ]
+    },
+    {
+        title: 'Average total solids % by supplier', colour: '7C3AED',
+        series: [{ label: 'Avg Total Solids %', key: 'avg_total_solids', colour: '7C3AED' }]
+    }
+];
+
+const hasReading = (value) => value !== null && value !== undefined
+    && value !== '' && Number.isFinite(Number(value));
+
+/**
+ * Lay the chart data out as a sheet the charts can point at, and describe the
+ * charts themselves (anchor rows included). Nothing is recalculated: a bar is
+ * the same figure the report table and the screen show.
+ *
+ * @param {Array} rows   the supplier rows of the supplier-quality report
+ * @param {string} subtitle  the report's period line, shown above the data
+ * @returns {{ aoa:Array, charts:Array, skipped:string[] }}
+ */
+function buildSupplierChartPlan(rows, subtitle) {
+    const aoa = [['Supplier quality comparison'], [subtitle || 'All dates'], []];
+    const blocks = [];
+    const skipped = [];
+
+    for (const spec of SUPPLIER_CHARTS) {
+        // A supplier with no reading for this chart is left out, exactly as the
+        // screen leaves it out, so the bars and the values line up.
+        const usable = rows.filter(r => spec.series.some(s => hasReading(r[s.key])));
+        aoa.push([spec.title]);
+        if (!usable.length) {
+            aoa.push(['No supplier has this reading yet.'], []);
+            skipped.push(spec.title);
+            continue;
+        }
+
+        aoa.push(['Supplier', ...spec.series.map(s => s.label)]);
+        const firstDataRow = aoa.length + 1;
+        for (const row of usable) {
+            aoa.push([row.name || 'Unlinked supplier', ...spec.series.map(s =>
+                hasReading(row[s.key]) ? Number(row[s.key]) : '')]);
+        }
+        const lastDataRow = firstDataRow + usable.length - 1;
+
+        blocks.push({
+            title: spec.title,
+            series: spec.series.map((s, i) => {
+                const col = String.fromCharCode(66 + i);       // B, C, D …
+                return {
+                    name: s.label,
+                    colour: s.colour,
+                    cats: usable.map(r => r.name || 'Unlinked supplier'),
+                    vals: usable.map(r => (hasReading(r[s.key]) ? Number(r[s.key]) : null)),
+                    nameRef: `Charts!$${col}$${firstDataRow - 1}`,
+                    catRef: `Charts!$A$${firstDataRow}:$A$${lastDataRow}`,
+                    valRef: `Charts!$${col}$${firstDataRow}:$${col}$${lastDataRow}`
+                };
+            })
+        });
+        aoa.push([]);
+    }
+
+    // The charts sit in a 2×2 grid below the data: average fat and average SNF
+    // on the top row, Gerber-vs-analyser and total solids below — the order the
+    // screen uses. Fixed anchors, so no two charts can overlap however many
+    // suppliers the period has.
+    const top = aoa.length + 1;
+    const charts = blocks.map((block, i) => ({
+        title: block.title,
+        series: block.series,
+        from: { col: 4 + (i % 2) * 10, row: top + Math.floor(i / 2) * 20 },
+        to: { col: 4 + (i % 2) * 10 + 9, row: top + Math.floor(i / 2) * 20 + 19 }
+    }));
+    return { aoa, charts, skipped };
+}
 
 function sheetFromRows(name, rows, columns) {
     const aoa = [[name]];
@@ -184,10 +279,36 @@ function exportLabReportExcel(db, outputPath, kind, opts = {}) {
         }
         const wb = XLSX.utils.book_new();
         XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(aoa), 'Report');
+
+        // The supplier quality report carries the same four comparison charts
+        // the screen draws — as real Excel charts, on their own 'Charts' sheet.
+        let plan = null;
+        if (kind === 'supplier_quality' && report.rows.length) {
+            plan = buildSupplierChartPlan(report.rows, report.subtitle);
+            const ws = XLSX.utils.aoa_to_sheet(plan.aoa);
+            ws['!cols'] = [{ wch: 30 }, { wch: 14 }, { wch: 14 }, { wch: 3 }, { wch: 10 }];
+            XLSX.utils.book_append_sheet(wb, ws, 'Charts');
+        }
+
         const dir = path.dirname(outputPath);
         if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
         XLSX.writeFile(wb, outputPath, { bookType: 'xlsx', type: 'file' });
-        return { success: true, filePath: outputPath, rows: report.rows.length, title: report.title };
+
+        let charts = 0;
+        let chartError = null;
+        if (plan && plan.charts.length) {
+            try {
+                charts = addChartsToWorkbook(outputPath, 'Charts', plan.charts).charts;
+            } catch (err) {
+                // The table is still a valid report; say the charts are missing
+                // rather than claiming an export that has them.
+                chartError = err.message;
+            }
+        }
+        return {
+            success: true, filePath: outputPath, rows: report.rows.length,
+            title: report.title, charts, chartError
+        };
     } catch (err) {
         return { success: false, error: err.message };
     }

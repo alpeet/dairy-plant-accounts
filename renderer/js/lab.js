@@ -991,16 +991,7 @@ function labSupplierHtml() {
         </div>
         <div class="card" style="padding:12px;margin-top:12px">
             <h3 style="margin-top:0">Supplier quality comparison</h3>
-            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px">
-                <div>
-                    ${labBarChart('Average fat % by supplier', rows, 'avg_fat', '%', '#1d4ed8')}
-                    ${labBarChart('Average SNF % by supplier', rows, 'avg_snf', '%', '#15803d')}
-                </div>
-                <div>
-                    ${labFatComparisonChart(rows)}
-                    ${labBarChart('Average total solids % by supplier', rows, 'avg_total_solids', '%', '#7c3aed')}
-                </div>
-            </div>
+            ${labSupplierComparisonHtml(rows)}
         </div>
         <div class="card" style="padding:12px;margin-top:12px">
             <h3 style="margin-top:0">Quality trend</h3>
@@ -1022,8 +1013,28 @@ async function labLoadSupplier() {
 // ── Comparison charts (supplier quality) ────────────────────────────────────
 
 /**
+ * The four supplier quality comparison charts, in one place so the Supplier
+ * Quality tab and the printed report draw exactly the same charts. The same
+ * readings also go to the Excel export (shared/export-lab.js) as native charts.
+ */
+function labSupplierComparisonHtml(rows) {
+    const list = rows || [];
+    return `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px">
+        <div>
+            ${labBarChart('Average fat % by supplier', list, 'avg_fat', '%', '#1d4ed8')}
+            ${labBarChart('Average SNF % by supplier', list, 'avg_snf', '%', '#15803d')}
+        </div>
+        <div>
+            ${labFatComparisonChart(list)}
+            ${labBarChart('Average total solids % by supplier', list, 'avg_total_solids', '%', '#7c3aed')}
+        </div>
+    </div>`;
+}
+
+/**
  * Horizontal bar chart. Plain divs, so it stays readable in a narrow window
- * and prints without a canvas library.
+ * and prints without a canvas library. Colours are literal hex, not theme
+ * variables, because the print view is a separate document with no theme.
  */
 function labBarChart(title, rows, valueKey, unit, colour, note) {
     const usable = rows.filter(r => r[valueKey] !== null && r[valueKey] !== undefined && Number.isFinite(Number(r[valueKey])));
@@ -1033,16 +1044,16 @@ function labBarChart(title, rows, valueKey, unit, colour, note) {
         const width = Math.max(2, (Math.max(v, 0) / max) * 100);
         return `<div style="display:flex;align-items:center;gap:8px;margin-bottom:5px">
             <div style="flex:0 0 36%;min-width:0;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${labEsc(r.name)}">${labEsc(r.name)}</div>
-            <div style="flex:1;min-width:40px;background:var(--border);border-radius:4px;height:14px;overflow:hidden">
+            <div style="flex:1;min-width:40px;background:#d9dee3;border-radius:4px;height:14px;overflow:hidden">
                 <div style="width:${width}%;height:100%;background:${colour};border-radius:4px"></div>
             </div>
             <div style="flex:0 0 62px;text-align:right;font-size:12px;font-weight:600">${labNum(v, 2)}${unit}</div>
         </div>`;
     }).join('');
-    return `<div style="margin-bottom:14px">
+    return `<div style="margin-bottom:14px;page-break-inside:avoid">
         <div style="font-size:12px;font-weight:700;margin-bottom:6px">${labEsc(title)}</div>
-        ${bars || '<div style="color:var(--text-light);font-size:12px">No supplier has this reading yet.</div>'}
-        ${note ? `<div style="font-size:11px;color:var(--text-light);margin-top:2px">${labEsc(note)}</div>` : ''}
+        ${bars || '<div style="color:#666;font-size:12px">No supplier has this reading yet.</div>'}
+        ${note ? `<div style="font-size:11px;color:#666;margin-top:2px">${labEsc(note)}</div>` : ''}
     </div>`;
 }
 
@@ -1054,7 +1065,7 @@ function labFatComparisonChart(rows) {
         const v = Number(value);
         const has = value !== null && value !== undefined && Number.isFinite(v);
         return `<div style="display:flex;align-items:center;gap:6px;margin-bottom:2px">
-            <div style="flex:1;background:var(--border);border-radius:3px;height:9px;overflow:hidden">
+            <div style="flex:1;background:#d9dee3;border-radius:3px;height:9px;overflow:hidden">
                 <div style="width:${has ? Math.max(2, (Math.max(v, 0) / max) * 100) : 0}%;height:100%;background:${colour}"></div>
             </div>
             <div style="flex:0 0 48px;text-align:right;font-size:11px">${has ? labNum(v, 2) + '%' : '—'}</div>
@@ -1065,10 +1076,10 @@ function labFatComparisonChart(rows) {
         ${bar(r.avg_gerber_fat, '#1d4ed8')}
         ${bar(r.avg_analyser_fat, '#d97706')}
     </div>`).join('');
-    return `<div style="margin-bottom:14px">
+    return `<div style="margin-bottom:14px;page-break-inside:avoid">
         <div style="font-size:12px;font-weight:700;margin-bottom:6px">Average fat — Gerber vs analyser</div>
-        ${list || '<div style="color:var(--text-light);font-size:12px">No paired fat readings yet.</div>'}
-        <div style="font-size:11px;color:var(--text-light);display:flex;gap:12px;flex-wrap:wrap;margin-top:2px">
+        ${list || '<div style="color:#666;font-size:12px">No paired fat readings yet.</div>'}
+        <div style="font-size:11px;color:#666;display:flex;gap:12px;flex-wrap:wrap;margin-top:2px">
             <span><span style="display:inline-block;width:9px;height:9px;background:#1d4ed8;border-radius:2px"></span> Gerber</span>
             <span><span style="display:inline-block;width:9px;height:9px;background:#d97706;border-radius:2px"></span> Analyser</span>
         </div>
@@ -1160,6 +1171,9 @@ function labReportPrintHtml() {
             <p>${labEsc(report.subtitle)}</p>
         </div>
         <table class="data-table"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>
+        ${_labState.reportKind === 'supplier_quality' && report.rows.length ? `
+            <div class="section-title" style="margin-top:18px">Supplier quality comparison</div>
+            ${labSupplierComparisonHtml(report.rows)}` : ''}
         <div class="footer"><div>Printed: ${new Date().toLocaleDateString('en-IN')}</div><div class="signature">Laboratory Signature</div></div>`;
 }
 
@@ -1176,7 +1190,14 @@ async function labExportReport() {
         search: _labState.search
     });
     if (!result.success) { showToast(result.error || 'Excel export failed', 'error'); return; }
-    showToast('Excel report written: ' + (result.filePath || result.data?.filePath || ''));
+    const written = result.data || result;
+    if (written.chartError) {
+        showToast('Excel report written, but the comparison charts could not be added: ' + written.chartError, 'warning', 8000);
+        return;
+    }
+    const charts = written.charts || 0;
+    showToast((charts ? `Excel report with ${charts} comparison charts written: ` : 'Excel report written: ')
+        + (written.filePath || ''));
 }
 
 async function labExportAll() {

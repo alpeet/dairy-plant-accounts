@@ -18,6 +18,8 @@
  *   · the quality assessment and its review
  *   · calculation history preserving the inputs and formula version
  *   · supplier quality aggregation and every laboratory report
+ *   · the supplier quality comparison charts on the printed report and in the
+ *     Excel export (four native Excel charts, same titles and figures)
  *   · the Excel workbook carrying the laboratory sheets
  */
 
@@ -320,6 +322,103 @@ for (const name of ['Samples', 'Analyser', 'Lactometer_SNF', 'Gerber', 'Freshnes
     ok(sheetNames.includes(name), `workbook has the ${name} sheet`);
 }
 ok(wb.counts.samples === 1, 'workbook carries one sample row');
+
+console.log('\n── Supplier quality comparison charts ──');
+{
+    const { exportLabReportExcel } = require(path.join(ROOT, 'shared', 'export-lab'));
+    const { readZip } = require(path.join(ROOT, 'shared', 'xlsx-parts'));
+    const XLSX = require(path.join(ROOT, 'node_modules', 'xlsx'));
+
+    const out = path.join(TMP_DIR, 'supplier-quality.xlsx');
+    const res = exportLabReportExcel(db, out, 'supplier_quality', { from_date: '2083-08-01', to_date: '2083-08-31' });
+    ok(res.success && !res.chartError, 'supplier-quality export writes the workbook with its charts', res);
+    ok(res.charts === 4, 'all four comparison charts are written', res.charts);
+
+    const zip = readZip(fs.readFileSync(out));
+    const chartParts = [...zip.entries.keys()].filter(n => /^xl\/charts\/chart\d+\.xml$/.test(n)).sort();
+    ok(chartParts.length === 4, 'the package holds four chart parts', chartParts);
+    const chartsXml = chartParts.map(n => zip.entries.get(n).data.toString('utf8'));
+    const titles = ['Average fat % by supplier', 'Average SNF % by supplier',
+        'Average fat — Gerber vs analyser', 'Average total solids % by supplier'];
+    ok(titles.every((t, i) => chartsXml[i] && chartsXml[i].includes(t)),
+        'the charts carry the screen titles in the screen order');
+    ok(chartsXml.every(x => x.includes('<c:barDir val="bar"/>') && x.includes('<c:barChart>')),
+        'every chart is a horizontal bar chart');
+    ok(chartsXml.map(x => (x.match(/<c:ser>/g) || []).length).join(',') === '1,1,2,1',
+        'Gerber vs analyser carries two series, the other charts one');
+    ok(chartsXml[0].includes(`<c:v>${quality.suppliers[0].avg_fat}</c:v>`),
+        'a bar is the aggregated figure the report shows, not a recount', quality.suppliers[0].avg_fat);
+
+    const drawingParts = [...zip.entries.keys()].filter(n => /^xl\/drawings\/drawing\d+\.xml$/.test(n));
+    ok(drawingParts.length === 1, 'one drawing anchors the charts', drawingParts);
+    const drawingXml = zip.entries.get(drawingParts[0]).data.toString('utf8');
+    ok((drawingXml.match(/<xdr:twoCellAnchor/g) || []).length === 4, 'four chart anchors on the sheet');
+    const boxes = [...drawingXml.matchAll(/<xdr:from><xdr:col>(\d+)<\/xdr:col>[^]*?<xdr:row>(\d+)<\/xdr:row>[^]*?<xdr:to><xdr:col>(\d+)<\/xdr:col>[^]*?<xdr:row>(\d+)<\/xdr:row>/g)]
+        .map(m => ({ c1: +m[1], r1: +m[2], c2: +m[3], r2: +m[4] }));
+    ok(boxes.length === 4, 'every anchor has a from and a to cell', boxes.length);
+    const overlaps = boxes.filter((a, i) => boxes.some((b, j) => i !== j
+        && a.c1 <= b.c2 && b.c1 <= a.c2 && a.r1 <= b.r2 && b.r1 <= a.r2));
+    ok(overlaps.length === 0, 'the four charts never overlap on the sheet', overlaps);
+    ok(zip.entries.get('xl/workbook.xml').data.toString('utf8').includes('name="Charts"'),
+        'the workbook has the Charts sheet');
+    const typesXml = zip.entries.get('[Content_Types].xml').data.toString('utf8');
+    ok(typesXml.includes('chart1.xml') && typesXml.includes('drawing1.xml'),
+        'content types declare the new drawing and chart parts');
+
+    const back = XLSX.readFile(out);
+    ok(back.SheetNames.includes('Report') && back.SheetNames.includes('Charts'),
+        'the workbook still reads back with both sheets', back.SheetNames);
+    const chartRows = XLSX.utils.sheet_to_json(back.Sheets.Charts, { header: 1 });
+    ok(chartRows.some(r => r[0] === 'Supplier') && chartRows.some(r => r[0] === quality.suppliers[0].name),
+        'the Charts sheet still holds every supplier name');
+
+    const plain = path.join(TMP_DIR, 'daily.xlsx');
+    const daily = exportLabReportExcel(db, plain, 'daily_quality', {});
+    ok(daily.success && daily.charts === 0, 'a report without comparison charts stays as it was', daily.charts);
+    ok(![...readZip(fs.readFileSync(plain)).entries.keys()].some(n => /^xl\/charts\//.test(n)),
+        'no chart parts are added to the other reports');
+}
+
+console.log('\n── Printed supplier quality report ──');
+{
+    const vm = require('vm');
+    const sandbox = {
+        console,
+        window: {},
+        document: {
+            addEventListener: () => {},
+            getElementById: () => ({
+                value: '', innerHTML: '', style: {},
+                classList: { add() {}, remove() {}, toggle() {} },
+                querySelectorAll: () => []
+            }),
+            createElement: () => ({ style: {}, appendChild() {}, setAttribute() {}, remove() {} }),
+            querySelectorAll: () => [],
+            querySelector: () => null,
+            body: { style: {} }
+        },
+        navigator: { language: 'en' },
+        localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} }
+    };
+    vm.createContext(sandbox);
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'renderer/js/lab.js'), 'utf8'), sandbox, { filename: 'lab.js' });
+
+    sandbox.__report = lab.getLabReport(db, 'supplier_quality', { from_date: '2083-08-01', to_date: '2083-08-31' });
+    const html = vm.runInContext(
+        '_labState.report = __report; _labState.reportKind = "supplier_quality"; labReportPrintHtml()', sandbox);
+    ok(html.includes('Supplier quality comparison'), 'the printed report has the comparison section');
+    for (const title of ['Average fat % by supplier', 'Average SNF % by supplier',
+        'Average fat — Gerber vs analyser', 'Average total solids % by supplier']) {
+        ok(html.includes(title), `the printed report draws "${title}"`);
+    }
+    ok(html.includes('data-table') && html.includes(quality.suppliers[0].name),
+        'the printed table and the charts travel together');
+    ok(!/var\(--/.test(html.slice(html.indexOf('Supplier quality comparison'))),
+        'the printed charts use literal colours, not screen theme variables');
+
+    const other = vm.runInContext('_labState.reportKind = "daily_quality"; labReportPrintHtml()', sandbox);
+    ok(!other.includes('Supplier quality comparison'), 'other reports stay chart-free');
+}
 
 console.log('\n' + '='.repeat(60));
 console.log(`Result: ${pass}/${pass + fail} passed${fail ? ` — ${fail} FAILED` : ''}`);
