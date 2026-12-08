@@ -7,7 +7,7 @@
  * - Saves through the normal sales pipeline (stock + ledger + statements)
  * - Print / PDF of the generated invoice
  *
- * Reuses helpers: generateInvoiceNo (sales.js), numberToWords (salary.js),
+ * Reuses helpers: numberToWords (salary.js),
  * printHTML (utils.js). Item rows are self-contained via addInvoiceItemRow().
  */
 
@@ -45,8 +45,6 @@ async function renderInvoiceGenerator() {
     const container = document.getElementById('page-invoice-generator');
     document.getElementById('topActions').innerHTML = '';
 
-    // Prefill from a just-saved invoice (keeps the form after "Save & New")
-    const st = invoiceBuilderState;
     const [productsResult, partiesResult, settings] = await Promise.all([
         window.api.getProducts({ active_only: true }),
         window.api.getParties({ type: 'customer' }),
@@ -55,7 +53,6 @@ async function renderInvoiceGenerator() {
 
     const products = productsResult.success ? productsResult.data : [];
     const parties = partiesResult.success ? partiesResult.data : [];
-    const invoiceNo = generateInvoiceNo();
 
     container.innerHTML = `
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;align-items:start">
@@ -67,7 +64,7 @@ async function renderInvoiceGenerator() {
                 <div class="form-row">
                     <div class="form-group">
                         <label>Invoice No</label>
-                        <input type="text" class="form-control" id="invNo" value="${escapeHtml(st.lastSavedInvoiceNo ? generateInvoiceNo() : invoiceNo)}">
+                        <input type="text" class="form-control" id="invNo" value="" placeholder="Auto — next number of this fiscal year" title="Leave blank to let the server assign the next sequential invoice number">
                     </div>
                     <div class="form-group">
                         <label>Date</label>
@@ -453,7 +450,7 @@ async function saveGeneratedInvoice(printAfter) {
     const status = document.getElementById('invStatus')?.value || (paid >= grand ? 'paid' : paid > 0 ? 'partial' : 'unpaid');
 
     const saleData = {
-        invoice_no: document.getElementById('invNo')?.value || generateInvoiceNo(),
+        invoice_no: document.getElementById('invNo')?.value || '',
         date: document.getElementById('invDate')?.value || today(),
         party_id: partyId,
         items,

@@ -22,11 +22,17 @@ function getNodemailer() {
 
 /**
  * Read SMTP settings from the database.
+ * The password is stored encrypted (shared/secret-store.js) and is decrypted
+ * here for the duration of one send; it is never logged.
  */
 function getSmtpSettings(db) {
     const rows = db.prepare("SELECT key, value FROM settings WHERE key LIKE 'smtp_%'").all();
     const settings = {};
     for (const row of rows) settings[row.key] = row.value;
+    if (settings.smtp_pass) {
+        const { decryptSecret } = require('../secret-store');
+        settings.smtp_pass = decryptSecret(settings.smtp_pass, db);
+    }
     return settings;
 }
 
@@ -45,7 +51,13 @@ function isValidEmail(email) {
  * @returns {{ success: boolean, data?: object, error?: string }}
  */
 function sendEmail(db, opts = {}) {
-    const smtp = getSmtpSettings(db);
+    let smtp;
+    try {
+        smtp = getSmtpSettings(db);
+    } catch (e) {
+        // Undecryptable credential — report it instead of failing authentication.
+        return { success: false, error: e.message };
+    }
     const nodemailerLib = getNodemailer();
     if (!nodemailerLib) {
         return { success: false, error: 'nodemailer is not installed. Run "npm install nodemailer" and restart.' };

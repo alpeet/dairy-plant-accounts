@@ -225,6 +225,15 @@ CREATE TABLE IF NOT EXISTS sales (
 -- ============================================================
 -- SALES ITEMS
 -- ============================================================
+-- Per-fiscal-year invoice numbering. Each row is the next number the server
+-- will hand out for that fiscal year (Shrawan 1 → Ashadh end). Numbers are
+-- allocated inside the sale transaction, so they are sequential and unique;
+-- the browser never invents one.
+CREATE TABLE IF NOT EXISTS invoice_sequences (
+    fy TEXT PRIMARY KEY,
+    next_no INTEGER NOT NULL DEFAULT 1
+);
+
 CREATE TABLE IF NOT EXISTS sales_items (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     sale_id INTEGER NOT NULL,
@@ -988,6 +997,7 @@ CREATE TABLE IF NOT EXISTS audit_log (
 -- INDEXES
 -- ============================================================
 CREATE INDEX IF NOT EXISTS idx_sales_party ON sales(party_id);
+CREATE INDEX IF NOT EXISTS idx_sales_invoice_no ON sales(invoice_no);
 CREATE INDEX IF NOT EXISTS idx_sales_date ON sales(date);
 CREATE INDEX IF NOT EXISTS idx_purchases_party ON purchases(party_id);
 CREATE INDEX IF NOT EXISTS idx_purchases_date ON purchases(date);

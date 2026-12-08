@@ -23,6 +23,89 @@ function lotCosting() {
 /** Money modes a receipt can be recorded under. */
 const RECEIPT_MODES = ['cash', 'bank', 'upi', 'cheque'];
 
+// ============================================================
+// Invoice numbering (server-side, per fiscal year)
+// ============================================================
+// An invoice number must be sequential and unique within a fiscal year. The
+// browser used to invent one with Math.random(), which produced duplicates and
+// gaps. Numbers now come from `invoice_sequences(fy, next_no)` and are taken
+// inside the same transaction that writes the sale, so two concurrent saves can
+// never receive the same number.
+
+/** Nepali fiscal year label for a BS date (Shrawan 1 → Ashadh end). */
+function fiscalYearOf(dateStr) {
+    const m = String(dateStr || '').match(/^(\d{4})-(\d{1,2})-\d{1,2}$/);
+    if (!m) throw new Error('A valid Bikram Sambat date is required to number an invoice');
+    const year = parseInt(m[1], 10);
+    const month = parseInt(m[2], 10);
+    if (month < 1 || month > 12) throw new Error('A valid Bikram Sambat date is required to number an invoice');
+    return month >= 4 ? year : year - 1;
+}
+
+// The table is created by schema.sql and migration 42; this only covers DBs
+// built by scripts/tests that create the sales table by hand.
+const _sequenceReady = new WeakSet();
+function _ensureSequenceTable(db) {
+    if (_sequenceReady.has(db)) return;
+    db.exec('CREATE TABLE IF NOT EXISTS invoice_sequences (fy TEXT PRIMARY KEY, next_no INTEGER NOT NULL DEFAULT 1)');
+    _sequenceReady.add(db);
+}
+
+/** Format a sequence value, e.g. INV-2083-00042. */
+function formatInvoiceNo(fy, seq) {
+    return `INV-${fy}-${String(seq).padStart(5, '0')}`;
+}
+
+/**
+ * Reserve the next invoice number for the date's fiscal year.
+ * Must be called inside the caller's transaction: the increment and the sale
+ * insert then commit or roll back together, so a failed save never burns a
+ * number and two saves never share one.
+ */
+function takeInvoiceNo(db, date) {
+    const fy = fiscalYearOf(date);
+    _ensureSequenceTable(db);
+    db.prepare('INSERT OR IGNORE INTO invoice_sequences (fy, next_no) VALUES (?, 1)').run(fy);
+    let seq = db.prepare('SELECT next_no FROM invoice_sequences WHERE fy = ?').get(fy).next_no;
+    // Skip numbers a historical/imported row already uses (e.g. INV-2083-00001).
+    const used = db.prepare('SELECT 1 FROM sales WHERE invoice_no = ?');
+    while (used.get(formatInvoiceNo(fy, seq))) seq++;
+    db.prepare('UPDATE invoice_sequences SET next_no = ? WHERE fy = ?').run(seq + 1, fy);
+    return formatInvoiceNo(fy, seq);
+}
+
+/** The number the next sale on `date` would receive (preview only, no reservation). */
+function peekInvoiceNo(db, date) {
+    if (!date) return '';
+    try {
+        _ensureSequenceTable(db);
+        const fy = fiscalYearOf(date);
+        const row = db.prepare('SELECT next_no FROM invoice_sequences WHERE fy = ?').get(fy);
+        let seq = row ? row.next_no : 1;
+        const used = db.prepare('SELECT 1 FROM sales WHERE invoice_no = ?');
+        while (used.get(formatInvoiceNo(fy, seq))) seq++;
+        return formatInvoiceNo(fy, seq);
+    } catch (e) {
+        return '';
+    }
+}
+
+/**
+ * Decide the invoice number for a save: keep an explicitly typed one (edits and
+ * imported/manual documents) and assign a sequence number for blank / 'AUTO'.
+ * Refuses a number another invoice already uses.
+ * @private
+ */
+function _resolveInvoiceNo(db, requested, date, id) {
+    const wanted = String(requested == null ? '' : requested).trim();
+    const number = (!wanted || wanted.toUpperCase() === 'AUTO') ? takeInvoiceNo(db, date) : wanted;
+    const clash = db.prepare('SELECT id, date FROM sales WHERE invoice_no = ? AND id <> ?').get(number, id || 0);
+    if (clash) {
+        throw new Error(`Invoice number ${number} is already used by invoice #${clash.id} (${clash.date}) — nothing was saved`);
+    }
+    return number;
+}
+
 /**
  * Post the money received with the invoice as a REAL receipt transaction
  * (Cash/Bank DR · Customer/Receivable CR) instead of leaving it only as a
@@ -123,8 +206,10 @@ function saveSale(db, saleData) {
     const dateCheck = require('../bs-calendar').validateBSDate(saleData && saleData.date);
     if (!dateCheck.valid) throw new Error('Sale date: ' + dateCheck.reason);
     const trx = db.transaction(() => {
-        const { id, invoice_no, date, party_id, items: rawItems, subtotal: _subtotal, discount: _discount,
+        const { id, invoice_no: _invoiceNo, date, party_id, items: rawItems, subtotal: _subtotal, discount: _discount,
                 discount_percent, tax: _tax, grand_total: _grandTotal, paid_amount: _paidAmount, payment_mode, notes } = saleData;
+        // The browser may leave the number blank ("auto"): the server owns it.
+        const invoice_no = _resolveInvoiceNo(db, _invoiceNo, date, id);
         // D11 precision policy (req 39/40): NEW writes are stored at 2 dp —
         // money fields, item amounts and rates. Historical rows are never
         // rewritten (req 47); aggregates already sum as Σ round2(row).
@@ -239,7 +324,7 @@ function saveSale(db, saleData) {
             }
 
             logAudit(db, 'sales', id, 'update', oldSale, saleData, saleData.created_by);
-            return { id, lot_cogs: lotCogs };
+            return { id, invoice_no, lot_cogs: lotCogs };
         } else {
             // ── New sale ──
             const result = db.prepare(
@@ -295,7 +380,7 @@ function saveSale(db, saleData) {
             }
 
             logAudit(db, 'sales', saleId, 'create', null, saleData, saleData.created_by);
-            return { id: saleId, lot_cogs: lotCogs };
+            return { id: saleId, invoice_no, lot_cogs: lotCogs };
         }
     });
     return trx();
@@ -353,4 +438,7 @@ function _checkNegativeStock(db, newBalance, productName) {
     }
 }
 
-module.exports = { listSales, getSale, saveSale, deleteSale, RECEIPT_MODES };
+module.exports = {
+    listSales, getSale, saveSale, deleteSale, RECEIPT_MODES,
+    fiscalYearOf, takeInvoiceNo, peekInvoiceNo
+};

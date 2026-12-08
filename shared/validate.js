@@ -195,7 +195,10 @@ function isValidPurchaseItem(item) {
 function validateSale(data) {
     if (!data || typeof data !== 'object') return 'Sale data is required';
 
-    if (!isString(data.invoice_no, 50)) return 'Invoice number is required (max 50 characters)';
+    // A blank number is valid: the server assigns the next number of the
+    // fiscal year from invoice_sequences. A typed one must fit the column.
+    const invoiceNo = data.invoice_no == null ? '' : String(data.invoice_no).trim();
+    if (invoiceNo.length > 50) return 'Invoice number must be at most 50 characters';
     if (!isValidId(data.party_id)) return 'Valid party is required';
 
     if (data.date && !isValidDate(data.date)) return 'Invalid date format (YYYY-MM-DD required)';

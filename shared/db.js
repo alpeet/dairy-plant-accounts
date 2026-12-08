@@ -1225,6 +1225,41 @@ function runMigrations(db) {
         console.log('Migration 40 (laboratory) skipped:', e40.message);
     }
 
+    // Migration 41: encrypt stored credentials (SMTP password) at rest.
+    // Non-destructive: the value is read, encrypted with the machine key from
+    // shared/secret-store.js, and written back. Sending email keeps working.
+    try {
+        const { encryptExistingSecrets } = require('./secret-store');
+        const n = encryptExistingSecrets(db);
+        if (n > 0) console.log(`Migration 41: ${n} stored secret(s) encrypted at rest`);
+    } catch (e41) {
+        console.log('Migration 41 (encrypt secrets) skipped:', e41.message);
+    }
+
+    // Migration 42: server-side invoice numbering. Adds the sequence table and
+    // makes the numbers the system issues impossible to duplicate.
+    //
+    // The UNIQUE index is PARTIAL — it covers only numbers in the format the
+    // sequence produces (INV-<4-digit fiscal year>-<5 digits>). Historical and
+    // imported document numbers (BILL-…, the old INV-YYMMDD-NNN, a workbook row
+    // entered twice) are left exactly as they are: rewriting an old invoice
+    // number would alter history, and a full UNIQUE index would refuse to load
+    // a workbook that already contains a duplicate. Duplicates of *any* number
+    // are still refused at save time (shared/operations/sales.js).
+    try {
+        db.exec('CREATE TABLE IF NOT EXISTS invoice_sequences (fy TEXT PRIMARY KEY, next_no INTEGER NOT NULL DEFAULT 1)');
+        db.exec('CREATE INDEX IF NOT EXISTS idx_sales_invoice_no ON sales(invoice_no)');
+        db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_sales_invoice_seq_unique
+                 ON sales(invoice_no)
+                 WHERE invoice_no GLOB 'INV-[0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9]'`);
+        const dup = db.prepare('SELECT COUNT(*) c FROM (SELECT invoice_no FROM sales GROUP BY invoice_no HAVING COUNT(*) > 1)').get().c;
+        if (dup > 0) {
+            console.log(`Migration 42: ${dup} historical invoice number(s) are still duplicated. They are left untouched and new invoices are numbered from invoice_sequences; see scripts/audit/detect-duplicates.js to resolve them.`);
+        }
+    } catch (e42) {
+        console.log('Migration 42 (invoice sequences) skipped:', e42.message);
+    }
+
     // Backfill any parties that are still missing party_code (runs every startup)
     // This catches parties created by seed scripts, imports, or initial bulk inserts
     try {

@@ -5,13 +5,30 @@
  * Used by both Electron (main.js) and Web (server.js).
  */
 
+const { encryptSecret, decryptSecret } = require('../secret-store');
+
+// Settings that are encrypted at rest (see shared/secret-store.js). They are
+// returned decrypted to the caller, so every consumer is unchanged.
+const SECRET_SETTING_KEYS = new Set(['smtp_pass']);
+
 /**
  * Get all settings as a key-value object.
  */
 function getSettings(db) {
     const rows = db.prepare("SELECT * FROM settings").all();
     const settings = {};
-    for (const row of rows) settings[row.key] = row.value;
+    for (const row of rows) {
+        if (SECRET_SETTING_KEYS.has(row.key)) {
+            try {
+                settings[row.key] = decryptSecret(row.value, db);
+            } catch (e) {
+                // Unreadable ciphertext must not brick the Settings screen.
+                settings[row.key] = '';
+            }
+        } else {
+            settings[row.key] = row.value;
+        }
+    }
     return settings;
 }
 
@@ -25,7 +42,8 @@ function saveSettings(db, settings, userId = null) {
     const stmt = db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)");
     const trx = db.transaction(() => {
         for (const [key, value] of Object.entries(settings)) {
-            stmt.run(key, String(value));
+            // Credentials are never written to the database in readable form.
+            stmt.run(key, SECRET_SETTING_KEYS.has(key) ? encryptSecret(value, db) : String(value));
         }
     });
     trx();

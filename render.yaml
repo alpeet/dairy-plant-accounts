@@ -10,13 +10,16 @@
 #
 # ADMIN LOGIN (after deploy):
 #   Username: admin
-#   Password: admin123
-#   ⚠️  IMPORTANT: Change this password IMMEDIATELY after first login!
-#   Go to Settings → User Management → Change Password
+#   Password: NOT stored in this file. AUTH_PASSWORD is marked `sync: false`,
+#   so Render asks for it when the Blueprint is created and keeps the value in
+#   the service's own environment — it is never committed to the repository.
+#   Choose a strong password (8+ characters) there. If you create the service
+#   manually, set AUTH_PASSWORD yourself in Dashboard → Environment before the
+#   first boot; the app will not create the admin account without it.
 #
-# TO CHANGE ADMIN PASSWORD (more secure):
-#   Go to Render Dashboard → Environment → Set AUTH_PASSWORD to your own value
-#   Then redeploy or restart the service
+# TO CHANGE / ROTATE THE ADMIN PASSWORD:
+#   Render Dashboard → Environment → edit AUTH_PASSWORD, then restart.
+#   (You can also change it in-app: Settings → User Management → Change Password.)
 #
 # FORGOT YOUR PASSWORD? (recovery hatch)
 #   Set env var ADMIN_RESET_PASSWORD to a new password (6+ chars) in the
@@ -46,8 +49,10 @@ services:
         value: "10000"
       - key: AUTH_USERNAME
         value: admin
+      # Never commit a real password. `sync: false` makes Render prompt for the
+      # value at Blueprint creation and store it only in the service env.
       - key: AUTH_PASSWORD
-        value: admin123
+        sync: false
       - key: DB_DIR
         value: /opt/render/project/src/data
       # The hosted mirror's accounts are managed from the desktop app, never

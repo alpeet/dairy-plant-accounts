@@ -1526,7 +1526,16 @@ function resolveMilkProduct(db, milkType) {
     const target = milkType === 'cow' ? 'cow milk'
         : milkType === 'buffalo' ? 'buffalo milk' : 'mix milk';
     const all = db.prepare('SELECT id, name FROM products').all();
-    let hit = all.find(p => normalize(p.name) === target);
+    const nm = (p) => normalize(p.name);
+    let hit = all.find(p => nm(p) === target);
+    if (!hit && (milkType === 'cow' || milkType === 'buffalo')) {
+        // A book may name the raw-milk product "Raw Milk (Cow)" rather than
+        // "Cow Milk". Match the typed milk before the generic fallback below —
+        // otherwise cow milk lands on whichever product merely contains
+        // "milk" (often the finished good), and the raw-milk product ends up
+        // negative however much was collected.
+        hit = all.find(p => /\bmilk\b/.test(nm(p)) && !/powder/.test(nm(p)) && nm(p).includes(milkType));
+    }
     if (!hit && milkType !== 'mixed') {
         // fall back to Mix Milk for typed milk if the typed product is missing
         hit = all.find(p => normalize(p.name) === 'mix milk');
@@ -1668,10 +1677,22 @@ function deriveProductionBatches(db, log) {
 // The remark documents the gap (the workbook's own Stock_Statement shows the
 // same negatives) so nothing is silently absorbed.
 // ------------------------------------------------
-function deriveShortfallBatches(db, log) {
+/**
+ * Remove every previously derived shortfall batch. Must run BEFORE the
+ * exploratory rebuild when measuring a deficit: the old derived outputs are
+ * still in the ledger, and measuring with them present reports no shortfall —
+ * then deleting them leaves the real deficit uncovered.
+ */
+function clearShortfallBatches(db) {
     db.prepare(`DELETE FROM production_outputs WHERE batch_id IN (SELECT id FROM production_batches WHERE batch_no LIKE 'PRD-DRV-FG-%')`).run();
     db.prepare(`DELETE FROM production_inputs WHERE batch_id IN (SELECT id FROM production_batches WHERE batch_no LIKE 'PRD-DRV-FG-%')`).run();
-    db.prepare(`DELETE FROM production_batches WHERE batch_no LIKE 'PRD-DRV-FG-%'`).run();
+    const info = db.prepare(`DELETE FROM production_batches WHERE batch_no LIKE 'PRD-DRV-FG-%'`).run();
+    return info.changes;
+}
+
+function deriveShortfallBatches(db, log) {
+    // Idempotent on its own too (the caller has normally cleared already).
+    clearShortfallBatches(db);
 
     const insertBatch = db.prepare(`
         INSERT INTO production_batches (batch_no, date, shift, process_type, input_quantity, output_quantity,
@@ -1895,6 +1916,22 @@ function rebuildStockLedger(db, log, opts = {}) {
     `);
 
     const balances = {};
+    // Stock can never go negative: a rebuild that would push a product below
+    // zero means the workbook is missing an inward document (or carries the
+    // wrong opening stock). Writing it anyway produces a ledger that no
+    // physical count can ever reconcile, so the whole rebuild is refused and
+    // rolled back — the previous movements are left exactly as they were.
+    // `opts.allowNegative` exists only for read-only repair scripts that need
+    // to inspect the deficit; the import path never sets it.
+    const allowNegative = opts.allowNegative === true;
+    // An exploratory pass exists only to expose the replayed movements so the
+    // documented shortfalls can be derived; its result is never the final
+    // ledger, so a deficit is not an error there.
+    if (opts.exploratory === true) log('  ⚠️ Exploratory pass — negativity is measured here and resolved before the final rebuild');
+    const productName = new Map(products.map(p => [p.id, p.name]));
+    const deficits = [];
+    const seenProduct = new Set();
+    let negativeMovements = 0;
     const trx = db.transaction(() => {
         // Idempotent: a rebuild replaces the derived ledger entirely — running
         // it twice must never double the movements.
@@ -1902,8 +1939,35 @@ function rebuildStockLedger(db, log, opts = {}) {
         for (const m of movements) {
             const bal = (balances[m.product_id] || 0) + m.inward - m.outward;
             balances[m.product_id] = bal;
+            if (!allowNegative && bal < -0.005) {
+                negativeMovements++;
+                if (!seenProduct.has(m.product_id)) {
+                    seenProduct.add(m.product_id);
+                    deficits.push({
+                        product: productName.get(m.product_id) || ('#' + m.product_id),
+                        date: m.date,
+                        type: m.type,
+                        balance: bal
+                    });
+                }
+            }
             insertStock.run(m.product_id, m.date, m.type, m.inward, m.outward, bal, m.rate,
                 m.notes, m.ref_type, m.ref_id, new Date().toISOString());
+        }
+        if (deficits.length) {
+            const sample = deficits.slice(0, 12)
+                .map(d => `${d.product}: ${Number(d.balance.toFixed(4))} after ${d.type} on ${d.date}`)
+                .join('; ');
+            const more = deficits.length > 12 ? ` (+${deficits.length - 12} more product(s))` : '';
+            const err = new Error(
+                'Stock rebuild refused — it would drive stock below zero, so nothing was written. ' +
+                `${negativeMovements} movement(s) across ${deficits.length} product(s) go negative. ` +
+                `First deficits: ${sample}${more}. ` +
+                'Correct the opening stock or the missing inward document in the workbook, then import again.'
+            );
+            err.code = 'NEGATIVE_STOCK';
+            err.deficits = deficits;
+            throw err;
         }
     });
     trx();
@@ -3265,12 +3329,16 @@ function runExcelImport(db, excelPath, opts = {}) {
     // anything still negative and rebuild once more with them included.
     if (mode === 'fresh') {
         results.production = deriveProductionBatches(db, log);
-        results.stockMovements = rebuildStockLedger(db, log);
+        // First pass is exploratory: it materialises the replayed movements so
+        // the documented shortfalls can be measured and given their explicit
+        // derived batch. The FINAL pass below is strict — it refuses to finish
+        // with any negative balance, so a deficit the workbook does not explain
+        // fails the import instead of being written silently.
+        clearShortfallBatches(db);
+        results.stockMovements = rebuildStockLedger(db, log, { allowNegative: true, exploratory: true });
         const short = deriveShortfallBatches(db, log);
         results.shortfallBatches = short.created;
-        if (short.created > 0) {
-            results.stockMovements = rebuildStockLedger(db, log);
-        }
+        results.stockMovements = rebuildStockLedger(db, log);
     } else if (mode === 'upsert') {
         // Add/Update must produce the SAME stock ledger a fresh import does.
         // Imports insert documents (purchases, milk collections, sales,
@@ -3278,12 +3346,12 @@ function runExcelImport(db, excelPath, opts = {}) {
         // movements — so an “Add / Update” import recorded milk without ever
         // moving stock (root cause of “Fresh works, Add/Update misses records”,
         // reqs 13 / 20). Manual movements (adjustments, returns) are preserved.
-        results.stockMovements = rebuildStockLedger(db, log, { preserveManual: true });
+        clearShortfallBatches(db);
+        results.stockMovements = rebuildStockLedger(db, log, { preserveManual: true, allowNegative: true, exploratory: true });
         const short = deriveShortfallBatches(db, log);
         results.shortfallBatches = short.created;
-        if (short.created > 0) {
-            results.stockMovements = rebuildStockLedger(db, log, { preserveManual: true });
-        }
+        // Strict final pass — see the fresh-mode note above.
+        results.stockMovements = rebuildStockLedger(db, log, { preserveManual: true });
     }
 
     // 7. Petty cash register (payments + advances with ledger postings)

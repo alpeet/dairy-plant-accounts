@@ -354,18 +354,11 @@ async function printHTML(html, opts = {}) {
 }
 
 // ============================================================
-// Generate Invoice Number
+// Generate Bill Number
 // ============================================================
-function generateInvoiceNo() {
-    const prefix = 'INV';
-    const date = new Date();
-    const y = date.getFullYear().toString().slice(-2);
-    const m = String(date.getMonth() + 1).padStart(2, '0');
-    const d = String(date.getDate()).padStart(2, '0');
-    const rand = String(Math.floor(Math.random() * 1000)).padStart(3, '0');
-    return `${prefix}-${y}${m}${d}-${rand}`;
-}
-
+// Invoice numbers are NOT generated here any more: the server allocates the
+// next number of the fiscal year from invoice_sequences, so an invoice can
+// never be duplicated or skipped by a browser refresh or a second tab.
 function generateBillNo() {
     const prefix = 'BILL';
     const date = new Date();

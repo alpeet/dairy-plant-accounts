@@ -161,7 +161,7 @@ async function showSaleForm(saleId = null) {
                 <div class="form-row">
                     <div class="form-group">
                         <label>Invoice No</label>
-                        <input type="text" class="form-control" name="invoice_no" value="${escapeHtml(sale ? sale.invoice_no : generateInvoiceNo())}" required>
+                        <input type="text" class="form-control" name="invoice_no" value="${escapeHtml(sale ? sale.invoice_no : '')}" placeholder="Auto — next number of this fiscal year" title="Leave blank to let the server assign the next sequential invoice number">
                     </div>
                     <div class="form-group">
                         <label>Date</label>
@@ -484,7 +484,7 @@ async function saveSale(saleId) {
 
     const saleData = {
         id: saleId || null,
-        invoice_no: formData.get('invoice_no'),
+        invoice_no: formData.get('invoice_no') || '',
         date: formData.get('date'),
         party_id: parseInt(formData.get('party_id')),
         items,
