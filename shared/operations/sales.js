@@ -99,6 +99,13 @@ function peekInvoiceNo(db, date) {
 function _resolveInvoiceNo(db, requested, date, id) {
     const wanted = String(requested == null ? '' : requested).trim();
     const number = (!wanted || wanted.toUpperCase() === 'AUTO') ? takeInvoiceNo(db, date) : wanted;
+    // Editing an invoice that already carries this number is not a collision:
+    // a historical duplicate must stay editable (the audit found 7) instead of
+    // making the document impossible to correct.
+    if (id) {
+        const current = db.prepare('SELECT invoice_no FROM sales WHERE id = ?').get(id);
+        if (current && String(current.invoice_no || '').trim() === number) return number;
+    }
     const clash = db.prepare('SELECT id, date FROM sales WHERE invoice_no = ? AND id <> ?').get(number, id || 0);
     if (clash) {
         throw new Error(`Invoice number ${number} is already used by invoice #${clash.id} (${clash.date}) — nothing was saved`);

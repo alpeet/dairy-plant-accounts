@@ -469,8 +469,13 @@ async function saveGeneratedInvoice(printAfter) {
     if (!result.success) { showToast(result.error || 'Failed to save invoice', 'error'); return; }
 
     invoiceBuilderState.lastSavedId = result.data && result.data.id ? result.data.id : null;
-    invoiceBuilderState.lastSavedInvoiceNo = saleData.invoice_no;
-    showToast('Invoice ' + saleData.invoice_no + ' saved — stock & ledger updated', 'success');
+    // The server assigns the number when the field was left blank; show the one
+    // it actually used, so the printed invoice and the toast carry it.
+    const savedNo = (result.data && result.data.invoice_no) || saleData.invoice_no || '';
+    invoiceBuilderState.lastSavedInvoiceNo = savedNo;
+    const invNoInput = document.getElementById('invNo');
+    if (invNoInput && savedNo) invNoInput.value = savedNo;
+    showToast('Invoice ' + savedNo + ' saved — stock & ledger updated', 'success');
     clearSettingsCache();
 
     if (printAfter) {
