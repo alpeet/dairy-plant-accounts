@@ -9,7 +9,7 @@ const { encryptSecret, decryptSecret } = require('../secret-store');
 
 // Settings that are encrypted at rest (see shared/secret-store.js). They are
 // returned decrypted to the caller, so every consumer is unchanged.
-const SECRET_SETTING_KEYS = new Set(['smtp_pass']);
+const SECRET_SETTING_KEYS = new Set(['smtp_pass', 'wa_access_token', 'wa_app_secret']);
 
 /**
  * Get all settings as a key-value object.
@@ -61,6 +61,33 @@ function saveSettings(db, settings, userId = null) {
     return { success: true };
 }
 
+/** Keys stored encrypted at rest (used by the UI to mask saved values). */
+function getSecretSettingKeys() {
+    return Array.from(SECRET_SETTING_KEYS);
+}
+
 const { logAudit } = require('./audit');
 
-module.exports = { getSettings, saveSettings };
+// WhatsApp credentials must never reach the renderer/browser. The settings
+// screen only needs to know that a value is saved, so it gets a marker instead
+// of the token; an empty field on save means "keep the saved value".
+const WHATSAPP_SECRET_KEYS = ['wa_access_token', 'wa_app_secret'];
+
+function getSettingsForUi(db) {
+    const settings = getSettings(db);
+    for (const key of WHATSAPP_SECRET_KEYS) {
+        if (Object.prototype.hasOwnProperty.call(settings, key)) {
+            settings[key] = settings[key] ? '__SAVED__' : '';
+        }
+    }
+    return settings;
+}
+
+module.exports = {
+    getSettings,
+    getSettingsForUi,
+    saveSettings,
+    getSecretSettingKeys,
+    SECRET_SETTING_KEYS,
+    WHATSAPP_SECRET_KEYS
+};

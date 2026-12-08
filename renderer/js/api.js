@@ -520,6 +520,35 @@ if (typeof location !== 'undefined' && location.protocol === 'file:') {
         // Email
         sendEmail: (opts) => apiPost('/email/send', opts),
 
+        // WhatsApp delivery history/report (sending is desktop-only because the
+        // invoice PDF is rendered by Electron's print engine)
+        previewWhatsApp: (opts) => apiPost('/whatsapp/deliveries', opts || {}),
+        getWhatsAppDeliveries: (opts) => apiPost('/whatsapp/deliveries', opts || {}),
+        getWhatsAppReport: (opts) => apiPost('/whatsapp/report', opts || {}),
+        sendWhatsAppInvoice: () => Promise.resolve({
+            success: false,
+            error: 'WhatsApp invoices are sent from the desktop app, which builds the invoice PDF.'
+        }),
+        retryWhatsAppDelivery: () => Promise.resolve({
+            success: false,
+            error: 'WhatsApp invoices are sent from the desktop app, which builds the invoice PDF.'
+        }),
+        refreshWhatsAppStatus: () => Promise.resolve({
+            success: false,
+            error: 'Delivery status refreshes on the desktop app.'
+        }),
+        checkWhatsAppNumber: async (opts) => {
+            const number = String((opts && opts.number) || '').replace(/\D/g, '');
+            return {
+                success: true,
+                data: { ok: number.length >= 8, e164: number ? '+' + number : '', reason: number.length >= 8 ? '' : 'Too short' }
+            };
+        },
+        printToPDFBuffer: async () => ({
+            success: false,
+            error: 'PDF bytes are only available in the desktop app'
+        }),
+
         // Fresh Start / Handover Reset (backup-first workflow)
         getCleanupStatus: () => apiPost('/cleanup/status'),
         setSecurityCode: (payload) => apiPost('/cleanup/security-code', payload),

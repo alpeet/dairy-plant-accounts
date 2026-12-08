@@ -369,6 +369,17 @@ contextBridge.exposeInMainWorld('api', {
 
     // Print / PDF
     printToPDF: (opts) => ipcRenderer.invoke('print:pdf', opts),
+    printToPDFBuffer: (opts) => ipcRenderer.invoke('print:pdfBuffer', opts),
+
+    // WhatsApp invoice delivery (official Cloud API — the message itself is
+    // sent by the main process so the token never reaches the renderer)
+    previewWhatsApp: (opts) => ipcRenderer.invoke('wa:preview', opts),
+    sendWhatsAppInvoice: (opts) => ipcRenderer.invoke('wa:send-invoice', opts),
+    retryWhatsAppDelivery: (opts) => ipcRenderer.invoke('wa:retry', opts),
+    getWhatsAppDeliveries: (opts) => ipcRenderer.invoke('wa:deliveries', opts),
+    getWhatsAppReport: (opts) => ipcRenderer.invoke('wa:report', opts),
+    refreshWhatsAppStatus: (opts) => ipcRenderer.invoke('wa:refresh-status', opts),
+    checkWhatsAppNumber: (opts) => ipcRenderer.invoke('wa:number', opts),
 
     // Dialog
     showSaveDialog: (opts) => ipcRenderer.invoke('dialog:save', opts)

@@ -1704,7 +1704,8 @@ authHandle('db:audit:logs', async (event, params = {}) => {
 
 // --- Settings ---
 authHandle('db:settings:get', async () => {
-    return safeRun(() => ops.getSettings(db));
+    // Masked: the WhatsApp token/app secret stay in the main process.
+    return safeRun(() => ops.getSettingsForUi(db));
 });
 
 authHandle('db:settings:save', async (event, settings) => {
@@ -2135,6 +2136,143 @@ authHandle('print:pdf', async (event, { html, landscape, pageSize, filename, pag
         console.error('PDF Error:', error);
         return { success: false, error: error.message };
     }
+});
+
+// --- Print to PDF bytes (no Save dialog) ---
+//
+// Used by WhatsApp invoice delivery: the Cloud API needs the PDF bytes, not a
+// file the operator had to save first. Same stylesheet and page margins as
+// print:pdf so the attachment looks exactly like the printed invoice.
+async function renderHtmlToPdfBuffer(html, { landscape = false, pageSize = null } = {}) {
+    let paperSize = pageSize || 'A4';
+    if (!pageSize && db) {
+        try {
+            const setting = db.prepare("SELECT value FROM settings WHERE key = 'paper_size'").get();
+            if (setting && setting.value) paperSize = setting.value;
+        } catch (e) { /* default paper */ }
+    }
+
+    const printCssPath = path.join(__dirname, 'renderer', 'css', 'print.css');
+    const printCss = fs.existsSync(printCssPath) ? fs.readFileSync(printCssPath, 'utf8') : '';
+    const source = String(html || '').replace(
+        /<tbody>([\s\S]*?)<\/tbody>\s*<tfoot>([\s\S]*?)<\/tfoot>/gi,
+        (m, body, foot) => '<tbody>' + body + foot.replace(/<tr/gi, '<tr class="total-row"') + '</tbody>'
+    );
+    const fullHtml = `
+        <!DOCTYPE html>
+        <html>
+        <head>
+            <meta charset="utf-8">
+            <title>Prarambha Account &amp; Stock Management - Invoice</title>
+            <style>${printCss}</style>
+            <style>@page { size: ${paperSize}; }</style>
+        </head>
+        <body>${source}</body>
+        </html>
+    `;
+
+    const printWindow = new BrowserWindow({
+        width: 800,
+        height: 600,
+        show: false,
+        webPreferences: { contextIsolation: true, nodeIntegration: false }
+    });
+    let tempDir = null;
+    try {
+        if (fullHtml.length > 400000) {
+            tempDir = fs.mkdtempSync(path.join(app.getPath('temp'), 'prarambha-wa-pdf-'));
+            const htmlPath = path.join(tempDir, 'invoice.html');
+            fs.writeFileSync(htmlPath, fullHtml, 'utf8');
+            await printWindow.loadFile(htmlPath);
+        } else {
+            await printWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(fullHtml)}`);
+        }
+        return await printWindow.webContents.printToPDF({
+            printBackground: true,
+            landscape: !!landscape,
+            pageSize: paperSize,
+            margins: { top: 0.4, bottom: 0.4, left: 0.4, right: 0.4 }
+        });
+    } finally {
+        try { printWindow.destroy(); } catch (e) { /* already closed */ }
+        if (tempDir) { try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch (e) { /* temp */ } }
+    }
+}
+
+authHandle('print:pdfBuffer', async (event, { html, landscape, pageSize } = {}) => {
+    try {
+        const buffer = await renderHtmlToPdfBuffer(html, { landscape, pageSize });
+        return { success: true, data: { base64: buffer.toString('base64'), bytes: buffer.length } };
+    } catch (error) {
+        console.error('PDF buffer error:', error.message);
+        return { success: false, error: error.message };
+    }
+});
+
+// --- WhatsApp invoice delivery (official Meta Cloud API) ---
+//
+// The renderer supplies the invoice HTML it already prints; the main process
+// turns it into PDF bytes because only Electron can render the print stylesheet
+// faithfully. Status updates arrive through the webhook route in server.js and
+// are applied by the same shared module, so desktop and web cannot disagree.
+authHandle('wa:preview', async (event, { invoice_id, language } = {}) => {
+    return safeRun(() => ops.previewWhatsAppInvoice(db, Number(invoice_id), language));
+});
+
+authHandle('wa:send-invoice', async (event, payload = {}) => {
+    const { invoice_id, html, language, manual = true } = payload;
+    if (!invoice_id) return { success: false, error: 'A valid invoice is required' };
+    try {
+        let pdfBuffer = payload.pdfBase64 ? Buffer.from(payload.pdfBase64, 'base64') : null;
+        if (!pdfBuffer && html) pdfBuffer = await renderHtmlToPdfBuffer(html);
+        return await ops.sendInvoiceWhatsApp(db, {
+            invoice_id: Number(invoice_id),
+            pdfBuffer,
+            language,
+            manual: !!manual
+        });
+    } catch (error) {
+        console.error('WhatsApp send error:', error.message);
+        return { success: false, error: error.message };
+    }
+});
+
+authHandle('wa:retry', async (event, payload = {}) => {
+    const { invoice_id, delivery_id, html, language } = payload;
+    try {
+        let pdfBuffer = payload.pdfBase64 ? Buffer.from(payload.pdfBase64, 'base64') : null;
+        if (!pdfBuffer && html) pdfBuffer = await renderHtmlToPdfBuffer(html);
+        return await ops.retryWhatsAppDelivery(db, {
+            invoice_id: invoice_id ? Number(invoice_id) : undefined,
+            delivery_id: delivery_id ? Number(delivery_id) : undefined,
+            pdfBuffer,
+            language
+        });
+    } catch (error) {
+        console.error('WhatsApp retry error:', error.message);
+        return { success: false, error: error.message };
+    }
+});
+
+authHandle('wa:deliveries', async (event, filters = {}) => {
+    return safeRun(() => filters.invoice_id
+        ? ops.getWhatsAppDeliveriesForInvoice(db, Number(filters.invoice_id))
+        : ops.listWhatsAppDeliveries(db, filters));
+});
+
+authHandle('wa:report', async (event, filters = {}) => {
+    return safeRun(() => ({
+        rows: ops.listWhatsAppDeliveries(db, filters),
+        summary: ops.getWhatsAppDeliverySummary(db, filters)
+    }));
+});
+
+authHandle('wa:refresh-status', async (event, { delivery_id } = {}) => {
+    return ops.refreshWhatsAppStatus(db, { delivery_id });
+});
+
+authHandle('wa:number', async (event, { number, country_code } = {}) => {
+    return { success: true, data: ops.normalizeWhatsAppNumber(number, country_code) };
 });
 
 // --- Save-As dialog ---

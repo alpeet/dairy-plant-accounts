@@ -73,6 +73,13 @@ CREATE TABLE IF NOT EXISTS parties (
     partner_type TEXT DEFAULT '' CHECK(partner_type IN ('', 'active', 'silent')),
     notes TEXT DEFAULT '',
     archived INTEGER DEFAULT 0,
+    whatsapp_number TEXT DEFAULT '',
+    whatsapp_country_code TEXT DEFAULT '+977',
+    whatsapp_enabled INTEGER DEFAULT 0,
+    whatsapp_consent TEXT DEFAULT '',
+    whatsapp_consent_at TEXT DEFAULT '',
+    whatsapp_consent_source TEXT DEFAULT '',
+    preferred_language TEXT DEFAULT 'en',
     created_at TEXT DEFAULT (datetime('now', 'localtime')),
     updated_at TEXT DEFAULT (datetime('now', 'localtime')),
     FOREIGN KEY (route_id) REFERENCES routes(id)
@@ -1051,3 +1058,55 @@ CREATE TABLE IF NOT EXISTS prepaid_expenses (
     FOREIGN KEY (party_id) REFERENCES parties(id)
 );
 CREATE INDEX IF NOT EXISTS idx_prepaid_expenses_date ON prepaid_expenses(payment_date);
+
+-- ============================================================
+-- WHATSAPP INVOICE DELIVERY (official Meta Cloud API only)
+-- One row per invoice + notification type, so the same finalized invoice can
+-- never be queued twice. Status is 'accepted' until a signed webhook says the
+-- message was actually sent/delivered/read.
+-- ============================================================
+CREATE TABLE IF NOT EXISTS whatsapp_deliveries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    invoice_id INTEGER NOT NULL,
+    notification_type TEXT NOT NULL DEFAULT 'invoice',
+    party_id INTEGER DEFAULT NULL,
+    to_number TEXT DEFAULT '',
+    language TEXT DEFAULT 'en',
+    template_name TEXT DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'not_sent',
+    wamid TEXT DEFAULT NULL,
+    error_code TEXT DEFAULT NULL,
+    error_message TEXT DEFAULT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT DEFAULT (datetime('now','localtime')),
+    updated_at TEXT DEFAULT (datetime('now','localtime')),
+    sent_at TEXT DEFAULT NULL,
+    delivered_at TEXT DEFAULT NULL,
+    read_at TEXT DEFAULT NULL,
+    failed_at TEXT DEFAULT NULL,
+    UNIQUE(invoice_id, notification_type)
+);
+CREATE TABLE IF NOT EXISTS whatsapp_attempts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    delivery_id INTEGER NOT NULL,
+    attempt_no INTEGER NOT NULL,
+    requested_at TEXT DEFAULT (datetime('now','localtime')),
+    outcome TEXT NOT NULL,
+    http_status INTEGER DEFAULT NULL,
+    wamid TEXT DEFAULT NULL,
+    error_code TEXT DEFAULT NULL,
+    error_message TEXT DEFAULT NULL,
+    FOREIGN KEY (delivery_id) REFERENCES whatsapp_deliveries(id)
+);
+CREATE TABLE IF NOT EXISTS whatsapp_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    wamid TEXT DEFAULT NULL,
+    event_type TEXT NOT NULL DEFAULT 'status',
+    status TEXT DEFAULT NULL,
+    event_key TEXT UNIQUE,
+    payload TEXT DEFAULT NULL,
+    received_at TEXT DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_whatsapp_deliveries_status ON whatsapp_deliveries(status);
+CREATE INDEX IF NOT EXISTS idx_whatsapp_deliveries_wamid ON whatsapp_deliveries(wamid);
+CREATE INDEX IF NOT EXISTS idx_whatsapp_attempts_delivery ON whatsapp_attempts(delivery_id);

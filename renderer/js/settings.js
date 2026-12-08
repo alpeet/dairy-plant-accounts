@@ -138,6 +138,83 @@ async function renderSettings() {
                     </div>
 
                     <div style="border-top:1px solid var(--border);margin:18px 0 12px;padding-top:14px">
+                        <h3 style="font-size:14px;margin:0 0 4px">💬 WhatsApp Business (Meta Cloud API) — invoice delivery</h3>
+                        <p style="font-size:12px;color:var(--text-light);margin:0 0 12px">
+                            Official Meta WhatsApp Business Platform only. You need a Meta Business Portfolio, a WhatsApp Business Account (WABA),
+                            an approved <code>utility</code> template with a <strong>PDF document header</strong>, and a permanent System User access token.
+                            The token and app secret are encrypted at rest and never sent to the browser.
+                        </p>
+                    </div>
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label>
+                                <input type="checkbox" name="wa_enabled" value="1" ${settings.wa_enabled === '1' ? 'checked' : ''}>
+                                Enable WhatsApp sending
+                            </label>
+                        </div>
+                        <div class="form-group">
+                            <label>
+                                <input type="checkbox" name="wa_auto_send" value="1" ${settings.wa_auto_send === '1' ? 'checked' : ''}>
+                                Send automatically after saving a finalized invoice
+                            </label>
+                        </div>
+                    </div>
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label>WhatsApp Phone Number ID</label>
+                            <input type="text" class="form-control" name="wa_phone_number_id" value="${escapeHtml(settings.wa_phone_number_id || '')}" placeholder="123456789012345">
+                        </div>
+                        <div class="form-group">
+                            <label>WhatsApp Business Account ID (WABA)</label>
+                            <input type="text" class="form-control" name="wa_business_account_id" value="${escapeHtml(settings.wa_business_account_id || '')}" placeholder="optional — used for template checks">
+                        </div>
+                    </div>
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label>Permanent Access Token</label>
+                            <input type="password" class="form-control" name="wa_access_token" value="" placeholder="${settings.wa_access_token ? '•••••• saved — leave blank to keep' : 'EAAG…'}" autocomplete="new-password">
+                        </div>
+                        <div class="form-group">
+                            <label>App Secret (webhook signature)</label>
+                            <input type="password" class="form-control" name="wa_app_secret" value="" placeholder="${settings.wa_app_secret ? '•••••• saved — leave blank to keep' : 'Meta App → Settings → Basic'}" autocomplete="new-password">
+                        </div>
+                    </div>
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label>Webhook Verify Token</label>
+                            <input type="text" class="form-control" name="wa_verify_token" value="${escapeHtml(settings.wa_verify_token || '')}" placeholder="any long random string">
+                        </div>
+                        <div class="form-group">
+                            <label>Template Name</label>
+                            <input type="text" class="form-control" name="wa_template_name" value="${escapeHtml(settings.wa_template_name || 'invoice_delivery')}" placeholder="invoice_delivery">
+                        </div>
+                    </div>
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label>English Template Language Code</label>
+                            <input type="text" class="form-control" name="wa_template_lang_en" value="${escapeHtml(settings.wa_template_lang_en || 'en_US')}" placeholder="en_US">
+                        </div>
+                        <div class="form-group">
+                            <label>Nepali Template Language Code</label>
+                            <input type="text" class="form-control" name="wa_template_lang_ne" value="${escapeHtml(settings.wa_template_lang_ne || 'ne')}" placeholder="ne">
+                        </div>
+                    </div>
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label>Graph API Version</label>
+                            <input type="text" class="form-control" name="wa_api_version" value="${escapeHtml(settings.wa_api_version || 'v21.0')}" placeholder="v21.0">
+                        </div>
+                        <div class="form-group">
+                            <label>Webhook Callback URL (set this in Meta)</label>
+                            <input type="text" class="form-control" value="${location.protocol === 'http:' || location.protocol === 'https:' ? escapeHtml(location.origin) + '/api/whatsapp/webhook' : 'https://your-server/api/whatsapp/webhook'}" readonly onclick="this.select()">
+                        </div>
+                    </div>
+                    <p style="font-size:11px;color:var(--text-light);margin:0 0 12px">
+                        Template body parameter order is fixed: {{1}} party name, {{2}} invoice number, {{3}} invoice date, {{4}} amount, {{5}} business name.
+                        The approved template needs a DOCUMENT header; the invoice PDF is attached automatically.
+                    </p>
+
+                    <div style="border-top:1px solid var(--border);margin:18px 0 12px;padding-top:14px">
                         <h3 style="font-size:14px;margin:0 0 4px">✍️ Authorized Signature — printed on tax invoices</h3>
                         <p style="font-size:12px;color:var(--text-light);margin:0 0 12px">
                             Upload a signature image (PNG/JPG, scanned signature works best). It is automatically resized and appears above the "Authorized Signature" line on invoices. Leave the image empty to print the line only.
@@ -1060,6 +1137,12 @@ async function saveSettings() {
     }
     if (!settings.allow_negative_stock) settings.allow_negative_stock = '0';
     if (!settings.smtp_secure) settings.smtp_secure = '0';
+    if (!settings.wa_enabled) settings.wa_enabled = '0';
+    if (!settings.wa_auto_send) settings.wa_auto_send = '0';
+    // A blank secret field means "keep the saved one" — never wipe a token just
+    // because the operator changed an unrelated setting.
+    if (!settings.wa_access_token) delete settings.wa_access_token;
+    if (!settings.wa_app_secret) delete settings.wa_app_secret;
 
     // Signature image: picked file wins; otherwise honour the remove checkbox
     if (window._pendingSignature) {

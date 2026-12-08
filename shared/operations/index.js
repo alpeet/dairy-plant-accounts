@@ -18,6 +18,9 @@ const {
     listParties, getParty, saveParty, deleteParty, getPartyLedger
 } = require('./parties');
 
+const whatsappApi = require('./whatsapp');
+const whatsappDelivery = require('./whatsapp_delivery');
+
 const {
     listProducts, getProduct, saveProduct, deleteProduct, getProductRateHistory
 } = require('./products');
@@ -61,7 +64,7 @@ const {
 } = require('./reports');
 
 const {
-    getSettings, saveSettings
+    getSettings, getSettingsForUi, saveSettings
 } = require('./settings');
 
 const { backupDatabase, backupDatabaseToPath, restoreDatabase, restoreDatabaseFromPath, listBackups, deleteBackup, formatFileSize, getBackupDir } = require('./backup');
@@ -196,6 +199,21 @@ module.exports = {
     // Parties
     listParties, getParty, saveParty, deleteParty, getPartyLedger,
 
+    // WhatsApp invoice delivery — official Meta Cloud API only. 'accepted'
+    // means Meta queued it; only a signed webhook can report delivered/read.
+    sendInvoiceWhatsApp: whatsappDelivery.sendInvoice,
+    retryWhatsAppDelivery: whatsappDelivery.retryDelivery,
+    listWhatsAppDeliveries: whatsappDelivery.listDeliveries,
+    getWhatsAppDeliveriesForInvoice: whatsappDelivery.listForInvoice,
+    getWhatsAppDeliverySummary: whatsappDelivery.deliverySummary,
+    previewWhatsAppInvoice: whatsappDelivery.previewForInvoice,
+    refreshWhatsAppStatus: whatsappDelivery.refreshStatus,
+    applyWhatsAppWebhookEvent: whatsappDelivery.applyWebhookEvent,
+    normalizeWhatsAppNumber: whatsappApi.normalizeWhatsAppNumber,
+    renderWhatsAppMessage: whatsappApi.renderInvoiceMessage,
+    parseWhatsAppWebhook: whatsappApi.parseWebhookEvents,
+    verifyWhatsAppSignature: whatsappApi.verifyWebhookSignature,
+
     // Products
     listProducts, getProduct, saveProduct, deleteProduct, getProductRateHistory,
 
@@ -229,7 +247,7 @@ module.exports = {
     getSalesRegister, getPurchaseRegister, getTodaySummary, getFarmerStatement,
 
     // Settings
-    getSettings, saveSettings,
+    getSettings, getSettingsForUi, saveSettings,
 
     // Fresh Start / Handover Reset — admin password + security code gated
     getFreshStartStatus, setSecurityCode, performCleanup,

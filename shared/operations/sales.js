@@ -153,8 +153,14 @@ function _postSaleReceipt(db, saleId, { party_id, date, amount, mode, invoice_no
  */
 function listSales(db, { search, from_date, to_date, party_id } = {}) {
     let query = `SELECT s.*, p.name as party_name,
-                    (SELECT COUNT(*) FROM sales_items WHERE sale_id = s.id) as item_count
-                 FROM sales s LEFT JOIN parties p ON s.party_id = p.id WHERE 1=1`;
+                    (SELECT COUNT(*) FROM sales_items WHERE sale_id = s.id) as item_count,
+                    wd.status as whatsapp_status, wd.error_message as whatsapp_error,
+                    wd.to_number as whatsapp_number
+                 FROM sales s
+                 LEFT JOIN parties p ON s.party_id = p.id
+                 LEFT JOIN whatsapp_deliveries wd
+                        ON wd.invoice_id = s.id AND wd.notification_type = 'invoice'
+                 WHERE 1=1`;
     const params = [];
     if (search) {
         query += " AND (s.invoice_no LIKE ? OR p.name LIKE ?)";

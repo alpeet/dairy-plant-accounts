@@ -122,7 +122,11 @@ function decryptSecret(value, db) {
  */
 function encryptExistingSecrets(db) {
     let converted = 0;
-    const targets = [['settings', 'key', 'value', 'smtp_pass']];
+    const targets = [
+        ['settings', 'key', 'value', 'smtp_pass'],
+        ['settings', 'key', 'value', 'wa_access_token'],
+        ['settings', 'key', 'value', 'wa_app_secret']
+    ];
     for (const [table, keyCol, valCol, keyName] of targets) {
         try {
             const row = db.prepare(`SELECT ${valCol} AS v FROM ${table} WHERE ${keyCol} = ?`).get(keyName);

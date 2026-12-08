@@ -1260,6 +1260,84 @@ function runMigrations(db) {
         console.log('Migration 42 (invoice sequences) skipped:', e42.message);
     }
 
+    // Migration 43: WhatsApp invoice delivery (official Meta Cloud API).
+    // Additive only: seven optional party columns plus three delivery-tracking
+    // tables. No existing column, row or financial calculation is touched, and
+    // the database file is copied before the first ALTER like the earlier
+    // unit-settings migration.
+    try {
+        const partyColumns = db.prepare('PRAGMA table_info(parties)').all().map(c => c.name);
+        if (!partyColumns.includes('whatsapp_number')) {
+            const dbFile = db.name && db.name !== ':memory:' ? db.name : null;
+            if (dbFile) {
+                try {
+                    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+                    fs.copyFileSync(dbFile, `${dbFile}.bak-pre-whatsapp-${stamp}`);
+                } catch (copyErr) {
+                    console.log('Migration 43: could not copy the database before the party columns were added:', copyErr.message);
+                }
+            }
+        }
+        const addPartyColumn = (name, ddl) => {
+            if (!partyColumns.includes(name)) db.exec(`ALTER TABLE parties ADD COLUMN ${ddl}`);
+        };
+        addPartyColumn('whatsapp_number', "whatsapp_number TEXT DEFAULT ''");
+        addPartyColumn('whatsapp_country_code', "whatsapp_country_code TEXT DEFAULT '+977'");
+        addPartyColumn('whatsapp_enabled', 'whatsapp_enabled INTEGER DEFAULT 0');
+        addPartyColumn('whatsapp_consent', "whatsapp_consent TEXT DEFAULT ''");
+        addPartyColumn('whatsapp_consent_at', "whatsapp_consent_at TEXT DEFAULT ''");
+        addPartyColumn('whatsapp_consent_source', "whatsapp_consent_source TEXT DEFAULT ''");
+        addPartyColumn('preferred_language', "preferred_language TEXT DEFAULT 'en'");
+
+        db.exec(`CREATE TABLE IF NOT EXISTS whatsapp_deliveries (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            invoice_id INTEGER NOT NULL,
+            notification_type TEXT NOT NULL DEFAULT 'invoice',
+            party_id INTEGER DEFAULT NULL,
+            to_number TEXT DEFAULT '',
+            language TEXT DEFAULT 'en',
+            template_name TEXT DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'not_sent',
+            wamid TEXT DEFAULT NULL,
+            error_code TEXT DEFAULT NULL,
+            error_message TEXT DEFAULT NULL,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT DEFAULT (datetime('now','localtime')),
+            updated_at TEXT DEFAULT (datetime('now','localtime')),
+            sent_at TEXT DEFAULT NULL,
+            delivered_at TEXT DEFAULT NULL,
+            read_at TEXT DEFAULT NULL,
+            failed_at TEXT DEFAULT NULL,
+            UNIQUE(invoice_id, notification_type)
+        )`);
+        db.exec(`CREATE TABLE IF NOT EXISTS whatsapp_attempts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            delivery_id INTEGER NOT NULL,
+            attempt_no INTEGER NOT NULL,
+            requested_at TEXT DEFAULT (datetime('now','localtime')),
+            outcome TEXT NOT NULL,
+            http_status INTEGER DEFAULT NULL,
+            wamid TEXT DEFAULT NULL,
+            error_code TEXT DEFAULT NULL,
+            error_message TEXT DEFAULT NULL,
+            FOREIGN KEY (delivery_id) REFERENCES whatsapp_deliveries(id)
+        )`);
+        db.exec(`CREATE TABLE IF NOT EXISTS whatsapp_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            wamid TEXT DEFAULT NULL,
+            event_type TEXT NOT NULL DEFAULT 'status',
+            status TEXT DEFAULT NULL,
+            event_key TEXT UNIQUE,
+            payload TEXT DEFAULT NULL,
+            received_at TEXT DEFAULT (datetime('now','localtime'))
+        )`);
+        db.exec('CREATE INDEX IF NOT EXISTS idx_whatsapp_deliveries_status ON whatsapp_deliveries(status)');
+        db.exec('CREATE INDEX IF NOT EXISTS idx_whatsapp_deliveries_wamid ON whatsapp_deliveries(wamid)');
+        db.exec('CREATE INDEX IF NOT EXISTS idx_whatsapp_attempts_delivery ON whatsapp_attempts(delivery_id)');
+    } catch (e43) {
+        console.log('Migration 43 (WhatsApp delivery) skipped:', e43.message);
+    }
+
     // Backfill any parties that are still missing party_code (runs every startup)
     // This catches parties created by seed scripts, imports, or initial bulk inserts
     try {

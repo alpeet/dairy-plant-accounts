@@ -158,7 +158,12 @@ app.use((req, res, next) => {
 });
 
 // ── Middleware ──
-app.use(express.json({ limit: '10mb' }));
+app.use(express.json({
+    limit: '10mb',
+    // The Meta webhook signature is computed over the RAW body, so keep a copy
+    // before express parses it.
+    verify: (req, res, buf) => { req.rawBody = Buffer.from(buf); }
+}));
 app.use(express.urlencoded({ extended: true }));
 
 // ── Date normalization: normalize / to - in all date fields ──
@@ -1043,6 +1048,55 @@ app.post('/api/sync/ingest', async (req, res) => {
     }
 });
 
+// ──────────────────────────────────────────────────────────────
+// WhatsApp Business Cloud API webhook (registered BEFORE requireAuth — Meta
+// cannot log in; authenticity comes from the X-Hub-Signature-256 HMAC).
+// GET  = Meta's subscription handshake (verify token from Settings).
+// POST = message status events ("sent"/"delivered"/"read"/"failed").
+// Delivery status is only ever taken from these signed events; an accepted API
+// request alone never becomes "delivered".
+// ──────────────────────────────────────────────────────────────
+app.get('/api/whatsapp/webhook', (req, res) => {
+    let expected = '';
+    try { expected = String(ops.getSettings(db).wa_verify_token || ''); } catch (e) { expected = ''; }
+    const mode = req.query['hub.mode'];
+    const token = String(req.query['hub.verify_token'] || '');
+    const challenge = req.query['hub.challenge'];
+    if (mode === 'subscribe' && expected && token === expected) {
+        return res.status(200).send(String(challenge || ''));
+    }
+    return res.sendStatus(403);
+});
+
+app.post('/api/whatsapp/webhook', (req, res) => {
+    let settings;
+    try { settings = ops.getSettings(db); } catch (e) { settings = {}; }
+    const secret = String(settings.wa_app_secret || '');
+    if (!secret) {
+        console.warn('WhatsApp webhook: no App Secret configured — event refused');
+        return res.status(503).json({ success: false, error: 'WhatsApp App Secret is not configured' });
+    }
+    if (!ops.verifyWhatsAppSignature(req.rawBody, req.get('x-hub-signature-256'), secret)) {
+        console.warn('WhatsApp webhook: invalid signature — event refused');
+        return res.sendStatus(403);
+    }
+    let applied = 0;
+    try {
+        const events = ops.parseWhatsAppWebhook(req.body || {});
+        for (const event of events) {
+            const result = ops.applyWhatsAppWebhookEvent(db, event, { rawPayload: req.body });
+            if (result && result.applied) applied++;
+        }
+    } catch (err) {
+        console.error('WhatsApp webhook processing failed:', err.message);
+        // Acknowledge so Meta does not hammer the endpoint; the event is lost
+        // only for an unexpected local error, never for a bad signature.
+        return res.sendStatus(200);
+    }
+    console.log(`WhatsApp webhook: ${applied} status event(s) applied`);
+    return res.sendStatus(200);
+});
+
 app.use(requireAuth);
 app.use(webAuthRedirect);
 
@@ -1566,7 +1620,8 @@ app.post('/api/dates/review', (req, res) => {
 // Settings (admin only — business configuration)
 // ──────────────────────────────────────────────────────────────
 app.post('/api/settings/get', requireRole('admin'), (req, res) => {
-    res.json(safeRun(() => ops.getSettings(db)));
+    // Masked: WhatsApp credentials stay on the server.
+    res.json(safeRun(() => ops.getSettingsForUi(db)));
 });
 
 // ──────────────────────────────────────────────────────────────
@@ -2357,6 +2412,33 @@ app.post('/api/email/send', requireRole('operator'), async (req, res) => {
     } catch (err) {
         res.json({ success: false, error: err.message });
     }
+});
+
+// ──────────────────────────────────────────────────────────────
+// WhatsApp delivery history & report (read-only on the web server).
+// Sending needs the Electron print engine to render the invoice PDF, so the
+// web app can review status but must not pretend it can attach a PDF.
+// ──────────────────────────────────────────────────────────────
+app.post('/api/whatsapp/deliveries', requireAuth, (req, res) => {
+    const filters = req.body || {};
+    res.json(safeRun(() => filters.invoice_id
+        ? ops.getWhatsAppDeliveriesForInvoice(db, Number(filters.invoice_id))
+        : ops.listWhatsAppDeliveries(db, filters)));
+});
+
+app.post('/api/whatsapp/report', requireAuth, (req, res) => {
+    const filters = req.body || {};
+    res.json(safeRun(() => ({
+        rows: ops.listWhatsAppDeliveries(db, filters),
+        summary: ops.getWhatsAppDeliverySummary(db, filters)
+    })));
+});
+
+app.post('/api/whatsapp/send', requireRole('operator'), (req, res) => {
+    res.json({
+        success: false,
+        error: 'WhatsApp invoices are sent from the desktop app, which builds the invoice PDF. Status and history are available here.'
+    });
 });
 
 // ──────────────────────────────────────────────────────────────

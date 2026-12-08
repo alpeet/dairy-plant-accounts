@@ -14,6 +14,7 @@ async function renderSales() {
         <button class="btn btn-primary" onclick="showSaleForm()">+ New Sale</button>
         <button class="btn btn-info" onclick="printSalesList()">🖨 Print</button>
         <button class="btn btn-primary" onclick="exportSalesListPDF()">📄 PDF</button>
+        <button class="btn btn-success" onclick="showWhatsAppReport()">💬 WhatsApp Report</button>
     `;
 
     const result = await window.api.getSales(salesFilter);
@@ -67,12 +68,13 @@ async function renderSales() {
                             <th class="text-right">Outstanding</th>
                             <th>Status</th>
                             <th>Payment</th>
+                            <th>WhatsApp</th>
                             <th class="actions">Actions</th>
                         </tr>
                     </thead>
                     <tbody>
                         ${sales.length === 0
-                            ? '<tr><td colspan="10" style="text-align:center;padding:30px;color:var(--text-light)">No sales found. Create your first sale!</td></tr>'
+                            ? '<tr><td colspan="11" style="text-align:center;padding:30px;color:var(--text-light)">No sales found. Create your first sale!</td></tr>'
                             : sales.map(s => `
                                 <tr>
                                     <td><strong>${escapeHtml(s.invoice_no)}</strong></td>
@@ -84,6 +86,7 @@ async function renderSales() {
                                     <td class="text-right" style="color:${(s.outstanding_amount || 0) > 0 ? 'var(--danger)' : 'var(--accent)'}">${formatCurrency(s.outstanding_amount != null ? s.outstanding_amount : (s.grand_total - s.paid_amount))}</td>
                                     <td>${statusBadge(s.status)}</td>
                                     <td>${statusBadge(s.payment_mode)}</td>
+                                    <td>${typeof waStatusBadge === 'function' ? waStatusBadge(s.whatsapp_status) : '-'}</td>
                                     <td class="actions">
                                         <button class="btn btn-info btn-sm" onclick="viewSaleDetail(${s.id})" title="View">👁</button>
                                         <button class="btn btn-primary btn-sm" onclick="editSale(${s.id})" title="Edit">✏️</button>
@@ -502,9 +505,13 @@ async function saveSale(saleId) {
     const result = await window.api.saveSale(saleData);
     if (result.success) {
         showToast(`Sale ${saleId ? 'updated' : 'created'} successfully!`);
+        const savedId = result.data && result.data.id ? result.data.id : saleId;
         closeModal();
         renderSales();
         clearSettingsCache();
+        // Automatic WhatsApp delivery runs AFTER the sale transaction committed.
+        // A send failure can never roll back or alter the invoice.
+        if (typeof waAutoSendAfterSave === 'function') waAutoSendAfterSave(savedId);
     } else {
         showToast(`Error: ${result.error}`, 'error');
     }
@@ -578,6 +585,14 @@ async function viewSaleDetail(id) {
                     ${s.notes ? `<tr><td colspan="6"><strong>Notes:</strong> ${escapeHtml(s.notes)}</td></tr>` : ''}
                 </tfoot>
             </table>
+
+            <!-- WhatsApp delivery: number, consent, language, honest status -->
+            <div style="margin-top:16px;border-top:1px dashed var(--border);padding-top:12px">
+                <h3 style="font-size:13px;margin:0 0 8px;color:var(--primary)">💬 WhatsApp Invoice Delivery</h3>
+                <div id="waPanelBody">
+                    <p style="font-size:12px;color:var(--text-light)">Loading WhatsApp status…</p>
+                </div>
+            </div>
         </div>
         <div class="modal-footer">
             <button class="btn btn-secondary" onclick="closeModal()">Close</button>
@@ -585,6 +600,8 @@ async function viewSaleDetail(id) {
             <button class="btn btn-primary" onclick="exportSalePDF(${s.id})">📄 Export PDF</button>
         </div>
     `);
+
+    if (typeof waRenderPanel === 'function') waRenderPanel(s.id);
 }
 
 // ============================================================

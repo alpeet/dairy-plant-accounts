@@ -202,6 +202,55 @@ async function showPartyForm(partyId = null) {
                         <input type="email" class="form-control" name="email" value="${escapeHtml(party ? party.email : '')}" placeholder="party@example.com">
                     </div>
                 </div>
+                <!-- WhatsApp invoice delivery (official Meta Cloud API only).
+                     A registered phone number is NOT assumed to have WhatsApp:
+                     the number, consent and the on/off switch are separate. -->
+                <div class="form-section-title">💬 WhatsApp Invoice Delivery</div>
+                <div class="form-row">
+                    <div class="form-group" style="flex:0 0 110px">
+                        <label>Country Code</label>
+                        <input type="text" class="form-control" name="whatsapp_country_code" value="${escapeHtml(party && party.whatsapp_country_code ? party.whatsapp_country_code : '+977')}">
+                    </div>
+                    <div class="form-group">
+                        <label>WhatsApp Number</label>
+                        <input type="text" class="form-control" name="whatsapp_number" value="${escapeHtml(party ? party.whatsapp_number : '')}" placeholder="98XXXXXXXX" onblur="checkWhatsAppNumberField()">
+                        <small id="waNumberHint" style="color:var(--text-light)">Stored as +977… — used only for invoice delivery.</small>
+                    </div>
+                    <div class="form-group" style="flex:0 0 150px">
+                        <label>Language</label>
+                        <select class="form-control" name="preferred_language">
+                            <option value="en" ${!party || party.preferred_language !== 'ne' ? 'selected' : ''}>English</option>
+                            <option value="ne" ${party && party.preferred_language === 'ne' ? 'selected' : ''}>नेपाली</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="form-row">
+                    <div class="form-group">
+                        <label>
+                            <input type="checkbox" name="whatsapp_enabled" value="1" ${party && Number(party.whatsapp_enabled) === 1 ? 'checked' : ''}>
+                            Send invoices to this party on WhatsApp
+                        </label>
+                    </div>
+                    <div class="form-group">
+                        <label>Consent to receive WhatsApp messages</label>
+                        <select class="form-control" name="whatsapp_consent">
+                            <option value="" ${!party || !party.whatsapp_consent ? 'selected' : ''}>Not recorded</option>
+                            <option value="granted" ${party && party.whatsapp_consent === 'granted' ? 'selected' : ''}>Granted (opt-in)</option>
+                            <option value="pending" ${party && party.whatsapp_consent === 'pending' ? 'selected' : ''}>Pending</option>
+                            <option value="revoked" ${party && party.whatsapp_consent === 'revoked' ? 'selected' : ''}>Revoked (opt-out)</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="form-row">
+                    <div class="form-group" style="flex:0 0 160px">
+                        <label>Consent Date</label>
+                        <input type="text" class="form-control" name="whatsapp_consent_at" value="${escapeHtml(party ? party.whatsapp_consent_at : '')}" placeholder="2083-08-22">
+                    </div>
+                    <div class="form-group">
+                        <label>Consent Source</label>
+                        <input type="text" class="form-control" name="whatsapp_consent_source" value="${escapeHtml(party ? party.whatsapp_consent_source : '')}" placeholder="Signed form, phone call, WhatsApp reply…">
+                    </div>
+                </div>
                 <div class="form-row">
                     <div class="form-group">
                         <label>PAN / VAT</label>
@@ -303,7 +352,14 @@ async function saveParty(partyId) {
         notes: formData.get('notes'),
         route_id: type === 'farmer' ? (formData.get('route_id') ? parseInt(formData.get('route_id')) : null) : null,
         partner_type: type === 'partner' ? (formData.get('partner_type') || 'active') : '',
-        profit_share_percent: type === 'partner' ? parseFloat(formData.get('profit_share_percent') || 0) : 0
+        profit_share_percent: type === 'partner' ? parseFloat(formData.get('profit_share_percent') || 0) : 0,
+        whatsapp_number: (formData.get('whatsapp_number') || '').trim(),
+        whatsapp_country_code: (formData.get('whatsapp_country_code') || '+977').trim() || '+977',
+        whatsapp_enabled: formData.get('whatsapp_enabled') ? 1 : 0,
+        whatsapp_consent: formData.get('whatsapp_consent') || '',
+        whatsapp_consent_at: (formData.get('whatsapp_consent_at') || '').trim(),
+        whatsapp_consent_source: (formData.get('whatsapp_consent_source') || '').trim(),
+        preferred_language: formData.get('preferred_language') === 'ne' ? 'ne' : 'en'
     };
 
     const result = await window.api.saveParty(data);
@@ -321,6 +377,29 @@ async function saveParty(partyId) {
 }
 
 async function editParty(id) { showPartyForm(id); }
+
+/** Live normalisation feedback for the WhatsApp number field. */
+async function checkWhatsAppNumberField() {
+    const form = document.getElementById('partyForm');
+    const hint = document.getElementById('waNumberHint');
+    if (!form || !hint || !window.api || typeof window.api.checkWhatsAppNumber !== 'function') return;
+    const number = (form.querySelector('[name="whatsapp_number"]')?.value || '').trim();
+    const country = (form.querySelector('[name="whatsapp_country_code"]')?.value || '+977').trim();
+    if (!number) {
+        hint.textContent = 'No WhatsApp number — invoices will not be sent to this party.';
+        hint.style.color = 'var(--text-light)';
+        return;
+    }
+    const res = await window.api.checkWhatsAppNumber({ number, country_code: country });
+    const result = res && res.success ? res.data : null;
+    if (result && result.ok) {
+        hint.textContent = `Will be saved as ${result.e164}`;
+        hint.style.color = 'var(--accent)';
+    } else {
+        hint.textContent = (result && result.reason) || 'This does not look like a valid WhatsApp number';
+        hint.style.color = 'var(--danger)';
+    }
+}
 
 async function deleteParty(id) {
     const result = await window.api.getParty(id);
@@ -622,6 +701,7 @@ window.showPartyForm = showPartyForm;
 window.togglePartyExtraFields = togglePartyExtraFields;
 window.saveParty = saveParty;
 window.editParty = editParty;
+window.checkWhatsAppNumberField = checkWhatsAppNumberField;
 window.deleteParty = deleteParty;
 window.viewLedger = viewLedger;
 window.filterLedger = filterLedger;
