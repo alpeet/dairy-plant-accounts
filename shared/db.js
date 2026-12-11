@@ -1338,6 +1338,195 @@ function runMigrations(db) {
         console.log('Migration 43 (WhatsApp delivery) skipped:', e43.message);
     }
 
+    // Migration 44: multi-account bank accounting — SCHEMA ONLY.
+    // Additive and idempotent. It creates the category master, import batches,
+    // staged statement lines, reconciliation runs/matches, transfer links and a
+    // few audit columns on bank_transactions / bank_accounts. It moves no money,
+    // edits no existing row and deletes nothing. Historical rows keep
+    // status='posted' (the column default) and stay exactly as they are.
+    try {
+        db.exec(`
+            CREATE TABLE IF NOT EXISTS bank_categories (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL UNIQUE,
+                direction TEXT NOT NULL DEFAULT 'both'
+                    CHECK(direction IN ('credit', 'debit', 'both')),
+                is_system INTEGER NOT NULL DEFAULT 0,
+                is_active INTEGER NOT NULL DEFAULT 1,
+                sort_order INTEGER NOT NULL DEFAULT 100,
+                notes TEXT DEFAULT '',
+                created_by INTEGER DEFAULT NULL,
+                created_at TEXT DEFAULT (datetime('now', 'localtime')),
+                updated_at TEXT DEFAULT (datetime('now', 'localtime'))
+            );
+            CREATE TABLE IF NOT EXISTS bank_import_batches (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                account_id INTEGER DEFAULT NULL,
+                source_file TEXT DEFAULT '',
+                source_kind TEXT DEFAULT 'excel',
+                mapping_json TEXT DEFAULT '',
+                rows_total INTEGER NOT NULL DEFAULT 0,
+                rows_imported INTEGER NOT NULL DEFAULT 0,
+                rows_skipped INTEGER NOT NULL DEFAULT 0,
+                rows_flagged INTEGER NOT NULL DEFAULT 0,
+                opening_balance REAL DEFAULT 0.0,
+                closing_balance REAL DEFAULT 0.0,
+                status TEXT NOT NULL DEFAULT 'preview'
+                    CHECK(status IN ('preview', 'committed', 'undone')),
+                notes TEXT DEFAULT '',
+                created_by INTEGER DEFAULT NULL,
+                created_at TEXT DEFAULT (datetime('now', 'localtime')),
+                committed_at TEXT DEFAULT NULL
+            );
+            CREATE TABLE IF NOT EXISTS bank_statement_lines (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                batch_id INTEGER NOT NULL,
+                account_id INTEGER DEFAULT NULL,
+                line_no INTEGER DEFAULT 0,
+                date TEXT DEFAULT '',
+                value_date TEXT DEFAULT '',
+                description TEXT DEFAULT '',
+                counterparty_name TEXT DEFAULT '',
+                reference_no TEXT DEFAULT '',
+                debit REAL DEFAULT 0.0,
+                credit REAL DEFAULT 0.0,
+                balance REAL DEFAULT NULL,
+                raw_json TEXT DEFAULT '',
+                dedupe_key TEXT DEFAULT '',
+                outcome TEXT NOT NULL DEFAULT 'pending'
+                    CHECK(outcome IN ('pending', 'imported', 'skipped_duplicate', 'flagged', 'ignored')),
+                reason TEXT DEFAULT '',
+                bank_txn_id INTEGER DEFAULT NULL,
+                created_at TEXT DEFAULT (datetime('now', 'localtime')),
+                FOREIGN KEY (batch_id) REFERENCES bank_import_batches(id) ON DELETE CASCADE
+            );
+            CREATE TABLE IF NOT EXISTS bank_recon_runs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                account_id INTEGER DEFAULT NULL,
+                period_from TEXT DEFAULT '',
+                period_to TEXT DEFAULT '',
+                statement_opening REAL DEFAULT NULL,
+                statement_closing REAL DEFAULT NULL,
+                app_opening REAL DEFAULT NULL,
+                app_closing REAL DEFAULT NULL,
+                difference REAL DEFAULT NULL,
+                pending_count INTEGER NOT NULL DEFAULT 0,
+                matched_count INTEGER NOT NULL DEFAULT 0,
+                partial_count INTEGER NOT NULL DEFAULT 0,
+                unmatched_count INTEGER NOT NULL DEFAULT 0,
+                reviewed_count INTEGER NOT NULL DEFAULT 0,
+                reconciled_count INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'in_progress'
+                    CHECK(status IN ('in_progress', 'reviewed', 'reconciled')),
+                notes TEXT DEFAULT '',
+                created_by INTEGER DEFAULT NULL,
+                created_at TEXT DEFAULT (datetime('now', 'localtime')),
+                completed_at TEXT DEFAULT NULL
+            );
+            CREATE TABLE IF NOT EXISTS bank_matches (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                run_id INTEGER NOT NULL,
+                statement_line_id INTEGER DEFAULT NULL,
+                bank_txn_id INTEGER DEFAULT NULL,
+                status TEXT NOT NULL DEFAULT 'pending'
+                    CHECK(status IN ('pending', 'matched', 'partially_matched', 'unmatched', 'discrepancy', 'reviewed', 'reconciled')),
+                matched_amount REAL DEFAULT 0.0,
+                difference REAL DEFAULT 0.0,
+                remarks TEXT DEFAULT '',
+                created_by INTEGER DEFAULT NULL,
+                created_at TEXT DEFAULT (datetime('now', 'localtime')),
+                updated_at TEXT DEFAULT (datetime('now', 'localtime')),
+                FOREIGN KEY (run_id) REFERENCES bank_recon_runs(id) ON DELETE CASCADE
+            );
+            CREATE TABLE IF NOT EXISTS bank_links (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                transfer_id TEXT NOT NULL,
+                bank_txn_id INTEGER NOT NULL,
+                leg TEXT NOT NULL CHECK(leg IN ('from', 'to')),
+                note TEXT DEFAULT '',
+                created_at TEXT DEFAULT (datetime('now', 'localtime')),
+                UNIQUE(transfer_id, leg),
+                UNIQUE(bank_txn_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_bank_categories_active ON bank_categories(is_active, sort_order);
+            CREATE INDEX IF NOT EXISTS idx_bank_import_batches_account ON bank_import_batches(account_id);
+            CREATE INDEX IF NOT EXISTS idx_bank_statement_lines_batch ON bank_statement_lines(batch_id);
+            CREATE INDEX IF NOT EXISTS idx_bank_statement_lines_dedupe ON bank_statement_lines(dedupe_key);
+            CREATE INDEX IF NOT EXISTS idx_bank_recon_runs_account ON bank_recon_runs(account_id);
+            CREATE INDEX IF NOT EXISTS idx_bank_matches_run ON bank_matches(run_id);
+            CREATE INDEX IF NOT EXISTS idx_bank_matches_txn ON bank_matches(bank_txn_id);
+            CREATE INDEX IF NOT EXISTS idx_bank_links_transfer ON bank_links(transfer_id);
+        `);
+
+        // Audit / reconciliation columns. Each ADD is guarded by a column probe.
+        const txnCols = db.prepare('PRAGMA table_info(bank_transactions)').all().map(c => c.name);
+        const txnAdd = [
+            ['internal_txn_no', 'TEXT DEFAULT NULL'],
+            ['statement_ref', "TEXT DEFAULT ''"],
+            ['verification_status', "TEXT NOT NULL DEFAULT 'unverified'"],
+            ['status', "TEXT NOT NULL DEFAULT 'posted'"],
+            ['reversal_of', 'INTEGER DEFAULT NULL'],
+            ['attachment_path', "TEXT DEFAULT ''"],
+            ['source', "TEXT DEFAULT 'manual'"],
+            ['batch_id', 'INTEGER DEFAULT NULL'],
+            ['category_id', 'INTEGER DEFAULT NULL'],
+            ['updated_by', 'INTEGER DEFAULT NULL']
+        ];
+        for (const [col, def] of txnAdd) {
+            if (!txnCols.includes(col)) {
+                try { db.exec(`ALTER TABLE bank_transactions ADD COLUMN ${col} ${def}`); } catch (e) { /* concurrent */ }
+            }
+        }
+        try {
+            db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_bank_internal_txn_no
+                     ON bank_transactions(internal_txn_no) WHERE internal_txn_no IS NOT NULL`);
+        } catch (e) { /* duplicate values would be surfaced by the audit tools */ }
+
+        const acctCols = db.prepare('PRAGMA table_info(bank_accounts)').all().map(c => c.name);
+        if (acctCols.length) {
+            if (!acctCols.includes('account_kind')) {
+                try { db.exec("ALTER TABLE bank_accounts ADD COLUMN account_kind TEXT DEFAULT 'bank'"); } catch (e) { /* concurrent */ }
+            }
+            if (!acctCols.includes('currency')) {
+                try { db.exec("ALTER TABLE bank_accounts ADD COLUMN currency TEXT DEFAULT 'NPR'"); } catch (e) { /* concurrent */ }
+            }
+        }
+
+        // Seed the 17 standard categories once. Direction follows the bank's own
+        // view: credit = money in, debit = money out.
+        const seeded = db.prepare('SELECT COUNT(*) c FROM bank_categories').get().c;
+        if (seeded === 0) {
+            const seed = db.prepare(`INSERT OR IGNORE INTO bank_categories
+                (name, direction, is_system, sort_order) VALUES (?, ?, 1, ?)`);
+            let order = 10;
+            for (const [name, direction] of [
+                ['Customer Receipt', 'credit'],
+                ['Cash Deposit', 'credit'],
+                ['Loan Received', 'credit'],
+                ['Capital Introduction', 'credit'],
+                ['Other Income', 'credit'],
+                ['Cheque Bounce / Reversal', 'credit'],
+                ['Supplier Payment', 'debit'],
+                ['Salary Payment', 'debit'],
+                ['Rent Payment', 'debit'],
+                ['Electricity / Utilities', 'debit'],
+                ['Loan Repayment', 'debit'],
+                ['Bank Charges', 'debit'],
+                ['Tax / Government Fee', 'debit'],
+                ['Cash Withdrawal', 'debit'],
+                ['Petty Cash Top-up', 'debit'],
+                ['Transport / Fuel', 'debit'],
+                ['Miscellaneous Expense', 'debit']
+            ]) {
+                seed.run(name, direction, order);
+                order += 10;
+            }
+            console.log('Migration 44: seeded 17 standard bank categories');
+        }
+    } catch (e44) {
+        console.log('Migration 44 (multi-account bank schema) skipped:', e44.message);
+    }
+
     // Backfill any parties that are still missing party_code (runs every startup)
     // This catches parties created by seed scripts, imports, or initial bulk inserts
     try {
