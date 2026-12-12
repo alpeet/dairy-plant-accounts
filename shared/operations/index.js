@@ -96,6 +96,8 @@ const {
     isIncomeCategory
 } = require('./expenses');
 const { logAudit, getAuditLogs } = require('./audit');
+const bankCentre = require('./bank_centre');
+const { mobileBank } = require('./mobile');
 const { getFreshStartStatus, getFreshStartWipePlan, setSecurityCode, performCleanup, verifyBackupFile, FRESH_START_KEEP_TABLES } = require('./data_cleanup');
 const { runIntegrityChecks } = require('./integrity');
 const { getTableInfo } = require('./table_info');
@@ -487,6 +489,28 @@ module.exports = {
     loadBulkCollections: bulkEntry.loadBulkCollections,
     loadBulkSales: bulkEntry.loadBulkSales,
     loadBulkPurchases: bulkEntry.loadBulkPurchases,
+
+    // Bank Centre — statement import (Excel/CSV) with mapping and preview,
+    // reconciliation runs against the statement, the bank dashboard and the
+    // twelve bank reports. It reads and writes the SAME standalone bank rows.
+    listBankCategories: bankCentre.listBankCategories,
+    saveBankCategory: bankCentre.saveBankCategory,
+    previewBankStatement: bankCentre.previewBankStatement,
+    commitBankStatement: bankCentre.commitBankStatement,
+    listBankImportBatches: bankCentre.listImportBatches,
+    listBankStatementLines: bankCentre.listStatementLines,
+    listBankAccountsMasked: bankCentre.listBankAccountsMasked,
+    maskAccountNumber: bankCentre.maskAccountNumber,
+    getBankDashboard: bankCentre.getBankDashboard,
+    getBankReport: bankCentre.getBankReport,
+    BANK_REPORTS: bankCentre.BANK_REPORTS,
+    runBankReconciliation: bankCentre.runReconciliation,
+    getBankReconRun: bankCentre.getReconRun,
+    listBankReconRuns: bankCentre.listReconRuns,
+    confirmBankReconMatch: bankCentre.confirmReconMatch,
+    closeBankReconRun: bankCentre.closeReconRun,
+    reverseBankTransaction: bankCentre.reverseBankTransaction,
+    mobileBank,
 
     // Post-Dated Cheques — an instrument, not money: nothing is posted while a
     // cheque is HELD/DEPOSITED; clearing posts one normal receipt/payment, and

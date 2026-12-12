@@ -1290,6 +1290,93 @@ authHandle('db:bank:post', async (event, id) => {
     return safeRun(() => ops.postBankToLedger(db, id));
 });
 
+// ── Bank Centre: categories, statement import, reconciliation, dashboard, reports ──
+authHandle('db:bank:categories', async (event, opts = {}) => ({
+    success: true, data: ops.listBankCategories(db, opts || {})
+}));
+
+authHandle('db:bank:category-save', async (event, data = {}) =>
+    ops.saveBankCategory(db, data || {}, currentUser && currentUser.id));
+
+authHandle('db:bank:accounts-masked', async (event, opts = {}) => ({
+    success: true,
+    data: ops.listBankAccountsMasked(db, opts || {}).map(a => ({
+        id: a.id, bank_name: a.bank_name, status: a.status, opening_balance: a.opening_balance,
+        current_balance: a.current_balance, txn_count: a.txn_count, unreconciled: a.unreconciled,
+        account_number: (opts && opts.reveal) ? a.account_number_full : a.account_number
+    }))
+}));
+
+authHandle('db:bank:dashboard', async (event, params = {}) =>
+    safeRun(() => ops.getBankDashboard(db, params || {})));
+
+authHandle('db:bank:report', async (event, params = {}) =>
+    safeRun(() => ops.getBankReport(db, params || {})));
+
+// Pick a statement file and return the parsed preview. Nothing is written.
+authHandle('db:bank:statement-pick', async (event, params = {}) => {
+    const result = await dialog.showOpenDialog(mainWindow, {
+        title: 'Select the bank statement file',
+        properties: ['openFile'],
+        filters: [
+            { name: 'Statement files', extensions: ['xlsx', 'xls', 'csv'] },
+            { name: 'All files', extensions: ['*'] }
+        ]
+    });
+    if (result.canceled || !result.filePaths || !result.filePaths[0]) return { success: false, canceled: true };
+    const filePath = result.filePaths[0];
+    const preview = safeRun(() => ops.previewBankStatement(db, { ...(params || {}), file_path: filePath }));
+    return { ...preview, file_path: filePath };
+});
+
+authHandle('db:bank:statement-preview', async (event, params = {}) =>
+    safeRun(() => ops.previewBankStatement(db, params || {})));
+
+authHandle('db:bank:statement-commit', async (event, params = {}) => {
+    let backup = null;
+    try { backup = createBackupNow(true); } catch (e) { /* backup is best effort */ }
+    const r = ops.commitBankStatement(db, params || {}, currentUser && currentUser.id);
+    return { ...r, backup };
+});
+
+authHandle('db:bank:import-batches', async (event, params = {}) => ({
+    success: true, data: ops.listBankImportBatches(db, params || {})
+}));
+
+authHandle('db:bank:statement-lines', async (event, params = {}) => ({
+    success: true, data: ops.listBankStatementLines(db, params || {})
+}));
+
+authHandle('db:bank:recon-run', async (event, params = {}) =>
+    safeRun(() => ops.runBankReconciliation(db, params || {}, currentUser && currentUser.id)));
+
+authHandle('db:bank:recon-runs', async (event, params = {}) => ({
+    success: true, data: ops.listBankReconRuns(db, params || {})
+}));
+
+authHandle('db:bank:recon-get', async (event, id) =>
+    safeRun(() => ops.getBankReconRun(db, id)));
+
+authHandle('db:bank:recon-confirm', async (event, data = {}) =>
+    ops.confirmBankReconMatch(db, data || {}, currentUser && currentUser.id));
+
+authHandle('db:bank:recon-close', async (event, data = {}) =>
+    ops.closeBankReconRun(db, data || {}, currentUser && currentUser.id));
+
+authHandle('db:bank:reverse', async (event, data = {}) =>
+    ops.reverseBankTransaction(db, data || {}, currentUser && currentUser.id));
+
+authHandle('export:bank-report', async (event, opts = {}) => {
+    const { exportBankReportExcel } = require('./shared/export-bank-centre');
+    const save = await dialog.showSaveDialog(mainWindow, {
+        title: 'Save bank report',
+        defaultPath: `Bank_Report_${(opts && opts.report) || 'bank_book'}.xlsx`,
+        filters: [{ name: 'Excel', extensions: ['xlsx'] }]
+    });
+    if (save.canceled || !save.filePath) return { success: false, canceled: true };
+    return exportBankReportExcel(db, save.filePath, opts || {});
+});
+
 // --- Post-Dated Cheques (PDC register) ---
 // The live role is passed into every write, so the pdc.* permissions are
 // enforced in the operations layer for the desktop app too (not just in the UI).

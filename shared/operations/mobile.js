@@ -191,7 +191,53 @@ function mobileSummary(db) {
     };
 }
 
+// ── Bank (read-only) ───────────────────────────────────────────────────────
+/**
+ * The phone sees the same bank accounts and the same rows as the desktop.
+ * Account numbers are masked; nothing is written from here.
+ */
+function mobileBank(db, { account_id } = {}) {
+    const centre = require('./bank_centre');
+    const accounts = centre.listBankAccountsMasked(db, {}).map(a => ({
+        id: a.id,
+        bank_name: a.bank_name,
+        account_number: a.account_number,
+        status: a.status,
+        opening_balance: round2(a.opening_balance || 0),
+        balance: round2(a.current_balance || 0),
+        unreconciled: a.unreconciled || 0,
+        txn_count: a.txn_count || 0
+    }));
+    let transactions = [];
+    let picked = null;
+    const wanted = account_id ? accounts.find(a => String(a.id) === String(account_id)) : null;
+    if (wanted) {
+        picked = wanted;
+        const rows = db.prepare(`SELECT id, date, reference_no, description, counterparty_name,
+                debit, credit, txn_category, recon_status, transfer_group
+            FROM bank_transactions WHERE account_id = ? ORDER BY date, id LIMIT 300`).all(wanted.id);
+        let balance = wanted.opening_balance;
+        transactions = rows.map(r => {
+            balance += (r.credit || 0) - (r.debit || 0);
+            return {
+                id: r.id, date: r.date, reference_no: r.reference_no || '',
+                description: r.description || r.counterparty_name || '',
+                debit: round2(r.debit || 0), credit: round2(r.credit || 0),
+                category: r.txn_category || '', recon_status: r.recon_status || 'unreconciled',
+                transfer: !!r.transfer_group, balance: round2(balance)
+            };
+        }).reverse();
+    }
+    return {
+        accounts,
+        account: picked,
+        transactions,
+        note: 'Read-only. Entries are made on the office computer. Account numbers are masked.'
+    };
+}
+
 module.exports = {
+    mobileBank,
     mobileSearchParties,
     mobilePartyView,
     mobileReceivables,

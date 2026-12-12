@@ -29,8 +29,16 @@ function bankReconBadge(r) {
     return '<span class="badge badge-secondary">Unreconciled</span>';
 }
 
+/** Show only the last four digits of an account number. */
+function bankMask(num) {
+    const raw = String(num || '').trim();
+    if (!raw) return '';
+    return raw.length <= 4 ? raw : '••••' + raw.slice(-4);
+}
+
 function bankAccountLabel(a) {
-    return `${a.bank_name || 'Bank'}${a.account_number ? ' — ' + a.account_number : ''}${a.status === 'Inactive' ? ' (inactive)' : ''}`;
+    const masked = bankMask(a.account_number);
+    return `${a.bank_name || 'Bank'}${masked ? ' — ' + masked : ''}${a.status === 'Inactive' ? ' (inactive)' : ''}`;
 }
 
 async function bankAccountsList(includeInactive) {
@@ -44,6 +52,7 @@ async function renderBank() {
         <button class="btn btn-success btn-sm" onclick="showAddBank()">+ New Transaction</button>
         <button class="btn btn-info btn-sm" onclick="showBankTransfer()">⇄ Transfer</button>
         <button class="btn btn-secondary btn-sm" onclick="showBankAccounts()">🏦 Bank Accounts</button>
+        <button class="btn btn-secondary btn-sm" onclick="navigateTo('bank-centre')">📊 Bank Centre</button>
         <button class="btn btn-secondary btn-sm" onclick="exportBankExcel()">⬇ Excel</button>
         <button class="btn btn-secondary btn-sm" onclick="exportBankPDF()">📄 PDF</button>
     `;
@@ -74,7 +83,7 @@ async function renderBank() {
     const identity = st.mode === 'account' && st.account ? `
         <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:baseline;margin:0 0 10px 2px">
             <strong style="font-size:15px">🏦 ${escapeHtml(st.account.bank_name)}</strong>
-            <span style="font-size:12px;color:var(--text-light)">A/c ${escapeHtml(st.account.account_number || '—')}</span>
+            <span style="font-size:12px;color:var(--text-light)">A/c ${escapeHtml(bankMask(st.account.account_number) || '—')}</span>
             <span style="font-size:12px;color:var(--text-light)">${escapeHtml(st.account.branch_name || '')}</span>
             <span style="font-size:12px;color:var(--text-light)">${escapeHtml(st.account.account_type || '')}</span>
             <span class="badge ${st.account.status === 'Active' ? 'badge-success' : 'badge-secondary'}">${escapeHtml(st.account.status || '')}</span>
@@ -93,7 +102,7 @@ async function renderBank() {
             <div class="form-group"><label>From</label><input type="date" class="form-control" id="bkFrom" value="${filt.from || ''}"></div>
             <div class="form-group"><label>To</label><input type="date" class="form-control" id="bkTo" value="${filt.to || ''}"></div>
             <div class="form-group"><label>Transaction Type</label>
-                <select class="form-control" id="bkCategory">
+                <select class="form-control" id="bkCategoryFilter">
                     <option value="">All types</option>
                     ${Object.entries(BANK_CATEGORY_LABELS).map(([v, l]) => `<option value="${v}"${filt.category === v ? ' selected' : ''}>${l}</option>`).join('')}
                 </select>
@@ -158,7 +167,7 @@ async function renderBank() {
                 <tbody>
                     ${(st.entries || []).map(r => `
                         <tr${r.account_review ? ' style="background:var(--warning-bg,#fff3cd)" title="Bank account not recorded — assign the correct account"' : ''}>
-                            <td>${escapeHtml(r.account_name || 'Unassigned')}${r.account_number ? `<br><span style="font-size:11px;color:var(--text-light)">${escapeHtml(r.account_number)}</span>` : ''}</td>
+                            <td>${escapeHtml(r.account_name || 'Unassigned')}${r.account_number ? `<br><span style="font-size:11px;color:var(--text-light)">${escapeHtml(bankMask(r.account_number))}</span>` : ''}</td>
                             <td>${formatDate(r.date)}</td>
                             <td>${escapeHtml(r.reference_no || '')}</td>
                             <td>${escapeHtml(r.description || r.counterparty_name || '')}</td>
@@ -171,6 +180,7 @@ async function renderBank() {
                                 <button class="btn btn-secondary btn-sm" onclick="showReconcileBank(${r.id})" title="Reconciliation status">✓</button>
                                 <button class="btn btn-secondary btn-sm" onclick="showClassifyBank(${r.id})" title="Classification label">🏷</button>
                                 <button class="btn btn-info btn-sm" onclick="editBank(${r.id})">✏️</button>
+                                <button class="btn btn-warning btn-sm" onclick="voidBankEntry(${r.id})" title="Void — keeps the row and adds an equal reversal">⛔</button>
                                 <button class="btn btn-danger btn-sm" onclick="deleteBankEntry(${r.id})">🗑</button>
                             </td>
                         </tr>
@@ -197,7 +207,7 @@ async function refreshBank() {
         account_id: document.getElementById('bkAccountSel')?.value || '',
         from: document.getElementById('bkFrom')?.value || '',
         to: document.getElementById('bkTo')?.value || '',
-        category: document.getElementById('bkCategory')?.value || '',
+        category: document.getElementById('bkCategoryFilter')?.value || '',
         search: document.getElementById('bkSearch')?.value || ''
     });
     await renderBank();
@@ -220,7 +230,7 @@ async function showBankAccounts() {
                         ${accounts.map(a => `
                             <tr>
                                 <td>${escapeHtml(a.bank_name)}${a.is_system ? ' <span class="badge badge-warning">review</span>' : ''}</td>
-                                <td>${escapeHtml(a.account_number || '—')}</td>
+                                <td>${escapeHtml(bankMask(a.account_number) || '—')}</td>
                                 <td>${escapeHtml(a.branch_name || '')}</td>
                                 <td>${escapeHtml(a.account_type || '')}</td>
                                 <td class="text-right">${formatCurrency(a.opening_balance || 0)}</td>
@@ -464,6 +474,24 @@ async function saveBank(id) {
     } finally {
         _bankSaving = false;
     }
+}
+
+/**
+ * Void a bank row: the original stays in the book and an equal, opposite
+ * reversal row is added. Nothing is erased.
+ */
+async function voidBankEntry(id) {
+    const row = (window._bankState?.statement?.entries || []).find(r => r.id === id);
+    if (row && row.transfer_group) {
+        showToast('This row is one leg of an internal transfer. Delete the transfer and record it again.', 'warning');
+        return;
+    }
+    const reason = prompt('Reason for voiding this record? (the row stays in the book, a reversal is added)', 'Wrong entry');
+    if (reason == null) return;
+    const res = await window.api.reverseBankTransaction({ id, reason });
+    if (!res || !res.success) { showToast((res && res.error) || 'Could not void the record', 'error'); return; }
+    showToast('✅ Voided — reversal row #' + res.reversal_id + ' added');
+    await renderBank();
 }
 
 async function deleteBankEntry(id) {
@@ -793,6 +821,7 @@ window.showAddBank = showAddBank;
 window.editBank = editBank;
 window.saveBank = saveBank;
 window.deleteBankEntry = deleteBankEntry;
+window.voidBankEntry = voidBankEntry;
 window.refreshBank = refreshBank;
 window.showBankReviewQueue = showBankReviewQueue;
 window.resolveBankReview = resolveBankReview;

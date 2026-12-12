@@ -357,6 +357,22 @@ if (typeof location !== 'undefined' && location.protocol === 'file:') {
         deleteBankAccount: (id) => apiPost('/bank/account/delete', { id }),
         saveBankTransfer: (data) => apiPost('/bank/transfer', data),
         reconcileBank: (data) => apiPost('/bank/reconcile', data),
+        // Bank Centre — statement import, reconciliation, dashboard, reports
+        getBankCategories: (opts) => apiPost('/bank/categories', opts || {}),
+        saveBankCategory: (data) => apiPost('/bank/category/save', data),
+        getBankAccountsMasked: (opts) => apiPost('/bank/accounts-masked', opts || {}),
+        getBankDashboard: (params) => apiPost('/bank/dashboard', params || {}),
+        getBankReport: (params) => apiPost('/bank/report', params || {}),
+        previewBankStatement: (params) => apiPost('/bank/statement/preview', params || {}),
+        commitBankStatement: (params) => apiPost('/bank/statement/commit', params || {}),
+        getBankImportBatches: (params) => apiPost('/bank/import-batches', params || {}),
+        getBankStatementLines: (params) => apiPost('/bank/statement-lines', params || {}),
+        runBankReconciliation: (params) => apiPost('/bank/recon/run', params || {}),
+        getBankReconRuns: (params) => apiPost('/bank/recon/runs', params || {}),
+        getBankReconRun: (id) => apiPost('/bank/recon/get', { id }),
+        confirmBankReconMatch: (data) => apiPost('/bank/recon/confirm', data),
+        closeBankReconRun: (data) => apiPost('/bank/recon/close', data),
+        reverseBankTransaction: (data) => apiPost('/bank/reverse', data),
 
         // Salary
         getSalaryList: (opts) => apiPost('/salary/list', opts || {}),

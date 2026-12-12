@@ -25,6 +25,7 @@
         payables: null,
         summary: null,
         filters: { from_date: '', to_date: '', milk_type: '', shift: '' },
+        bank: null,
         searchTerm: '',
         searchTimer: null
     };
@@ -384,6 +385,56 @@
         }
     }
 
+    // ── Bank (read-only) ────────────────────────────────────
+    async function renderBank(accountId) {
+        state.view = 'bank';
+        setHeader('Bank', 'Same book as the office computer');
+        setActiveTab('bank');
+        el('main').innerHTML = loadingHtml('Loading bank…');
+        try {
+            const data = await post('/mobile/bank', accountId ? { account_id: accountId } : {});
+            state.bank = data;
+            const accounts = data.accounts || [];
+            const cards = accounts.map(function (a) {
+                const active = data.account && String(data.account.id) === String(a.id);
+                return '<button class="card" type="button" data-bank="' + a.id + '" style="width:100%;text-align:left;' +
+                    (active ? 'outline:2px solid #3b6ef0;' : '') + '">' +
+                    '<div class="card-title">' + esc(a.bank_name) +
+                        (a.account_number ? ' <span class="muted" style="font-weight:400">' + esc(a.account_number) + '</span>' : '') +
+                    '</div>' +
+                    '<div class="stat" style="padding:0;border:0;background:none">' +
+                        '<div class="value">' + money(a.balance) + '</div>' +
+                        '<div class="note">' + a.txn_count + ' rows · ' + a.unreconciled + ' not reconciled</div>' +
+                    '</div></button>';
+            }).join('');
+            let txnHtml = '';
+            if (data.account) {
+                const rows = (data.transactions || []).map(function (t) {
+                    return '<div class="list-row" style="display:flex;justify-content:space-between;gap:8px;padding:10px 0;border-bottom:1px solid #eee">' +
+                        '<div style="min-width:0">' +
+                            '<div style="font-weight:600;font-size:14px">' + esc(t.description || '—') + '</div>' +
+                            '<div class="muted" style="font-size:12px">' + esc(t.date) +
+                                (t.reference_no ? ' · ' + esc(t.reference_no) : '') + '</div>' +
+                        '</div>' +
+                        '<div style="text-align:right;white-space:nowrap;font-size:14px">' +
+                            (t.credit > 0 ? '<div style="color:#137333">+' + money(t.credit) + '</div>' : '') +
+                            (t.debit > 0 ? '<div style="color:#b3261e">-' + money(t.debit) + '</div>' : '') +
+                            '<div class="muted" style="font-size:12px">' + money(t.balance) + '</div>' +
+                        '</div></div>';
+                }).join('');
+                txnHtml = '<div class="card"><div class="card-title">' + esc(data.account.bank_name) + ' — last transactions</div>' +
+                    (rows || '<div class="empty">No transactions on this account yet.</div>') + '</div>';
+            }
+            el('main').innerHTML = (accounts.length
+                ? '<div class="card"><div class="card-title">Bank accounts</div>' + cards + '</div>'
+                : '<div class="empty"><strong>No bank account</strong>Add a bank account on the office computer.</div>') +
+                txnHtml +
+                '<p class="tap-hint">' + esc(data.note || '') + '</p>';
+        } catch (err) {
+            el('main').innerHTML = errorHtml(err.message);
+        }
+    }
+
     // ── Settings ────────────────────────────────────────────
     async function renderSettings() {
         state.view = 'settings';
@@ -431,6 +482,7 @@
     // ── Navigation ──────────────────────────────────────────
     function navigate(view) {
         if (view === 'home') return renderHome();
+        if (view === 'bank') return renderBank(null);
         if (view === 'parties') return renderParties('');
         if (view === 'receivable' || view === 'payable') return renderBalances(view);
         if (view === 'settings') return renderSettings();
@@ -506,6 +558,7 @@
         });
 
         el('backBtn').addEventListener('click', function () {
+            if (state.view === 'bank') { renderBank(null); return; }
             renderParties(state.searchTerm || '');
         });
 
@@ -518,6 +571,11 @@
         });
 
         document.addEventListener('click', function (event) {
+            const bank = event.target.closest('[data-bank]');
+            if (bank) {
+                renderBank(Number(bank.getAttribute('data-bank')));
+                return;
+            }
             const row = event.target.closest('[data-party]');
             if (row) {
                 renderStatement(Number(row.getAttribute('data-party')), {});

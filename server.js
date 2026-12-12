@@ -1198,6 +1198,9 @@ app.post('/api/mobile/payables', (req, res) => {
     res.json(safeRun(() => mobileOps.mobilePayables(db, { as_of_date: body.as_of_date })));
 });
 
+app.post('/api/mobile/bank', (req, res) => {
+    res.json(safeRun(() => mobileOps.mobileBank(db, req.body || {})));
+});
 app.post('/api/mobile/sync-state', (req, res) => {
     res.json(safeRun(() => mobileOps.mobileSyncState(db)));
 });
@@ -1862,6 +1865,71 @@ app.post('/api/bank/export', requireAuth, (req, res) => {
         const r = exportBankStatementExcel(db, out, req.body || {});
         if (!r.success) return res.json(r);
         res.download(r.filePath, r.filename || 'Bank_Statement_Export.xlsx', (err) => {
+            if (err && !res.headersSent) res.json({ success: false, error: 'Download failed: ' + err.message });
+        });
+    } catch (err) {
+        res.json({ success: false, error: err.message });
+    }
+});
+
+// ── Bank Centre (browser / mobile web) ──
+app.post('/api/bank/categories', (req, res) => {
+    res.json({ success: true, data: ops.listBankCategories(db, req.body || {}) });
+});
+app.post('/api/bank/category/save', requireRole('operator'), (req, res) => {
+    res.json(safeRun(() => ops.saveBankCategory(db, req.body || {}, req.user?.id)));
+});
+app.post('/api/bank/accounts-masked', (req, res) => {
+    res.json({ success: true, data: ops.listBankAccountsMasked(db, req.body || {}) });
+});
+app.post('/api/bank/dashboard', (req, res) => {
+    res.json(safeRun(() => ops.getBankDashboard(db, req.body || {})));
+});
+app.post('/api/bank/report', (req, res) => {
+    res.json(safeRun(() => ops.getBankReport(db, req.body || {})));
+});
+// The browser has no file dialog: it posts the CSV text it read. Nothing is written.
+app.post('/api/bank/statement/preview', requireRole('operator'), (req, res) => {
+    res.json(safeRun(() => ops.previewBankStatement(db, req.body || {})));
+});
+app.post('/api/bank/statement/commit', requireRole('operator'), (req, res) => {
+    // Backup first: the statement import only adds rows, but a backup costs
+    // nothing and lets the operator go back one step.
+    let backup = null;
+    try { backup = ops.backupDatabase ? ops.backupDatabase(db) : null; } catch (e) { /* best effort */ }
+    res.json({ ...safeRun(() => ops.commitBankStatement(db, req.body || {}, req.user?.id)), backup });
+});
+app.post('/api/bank/import-batches', (req, res) => {
+    res.json({ success: true, data: ops.listBankImportBatches(db, req.body || {}) });
+});
+app.post('/api/bank/statement-lines', (req, res) => {
+    res.json({ success: true, data: ops.listBankStatementLines(db, req.body || {}) });
+});
+app.post('/api/bank/recon/run', requireRole('operator'), (req, res) => {
+    res.json(safeRun(() => ops.runBankReconciliation(db, req.body || {}, req.user?.id)));
+});
+app.post('/api/bank/recon/runs', (req, res) => {
+    res.json({ success: true, data: ops.listBankReconRuns(db, req.body || {}) });
+});
+app.post('/api/bank/recon/get', (req, res) => {
+    res.json(safeRun(() => ops.getBankReconRun(db, req.body.id)));
+});
+app.post('/api/bank/recon/confirm', requireRole('operator'), (req, res) => {
+    res.json(safeRun(() => ops.confirmBankReconMatch(db, req.body || {}, req.user?.id)));
+});
+app.post('/api/bank/recon/close', requireRole('operator'), (req, res) => {
+    res.json(safeRun(() => ops.closeBankReconRun(db, req.body || {}, req.user?.id)));
+});
+app.post('/api/bank/reverse', requireRole('operator'), (req, res) => {
+    res.json(safeRun(() => ops.reverseBankTransaction(db, req.body || {}, req.user?.id)));
+});
+app.post('/api/bank/report/export', requireAuth, (req, res) => {
+    try {
+        const { exportBankReportExcel } = require('./shared/export-bank-centre');
+        const out = path.join(dbDir, `Bank_Report_${(req.body && req.body.report) || 'bank_book'}.xlsx`);
+        const r = exportBankReportExcel(db, out, req.body || {});
+        if (!r.success) return res.json(r);
+        res.download(r.filePath, path.basename(out), (err) => {
             if (err && !res.headersSent) res.json({ success: false, error: 'Download failed: ' + err.message });
         });
     } catch (err) {

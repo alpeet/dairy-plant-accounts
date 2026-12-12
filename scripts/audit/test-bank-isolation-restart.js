@@ -214,11 +214,14 @@ for (const f of ['main.js', 'server.js', 'preload.js', 'data-exchange.js']) {
     const full = path.join(ROOT, f);
     if (fs.existsSync(full)) sources.push(full);
 }
+// Only the bank module itself (register + its Bank Centre)
+// may write a bank row. Every other module stays read-only on this table.
+const BANK_MODULE_FILES = /[\\/]shared[\\/]operations[\\/]bank(_centre)?\.js$/;
 const offenders = sources
-    .filter(f => !/[\\/]shared[\\/]operations[\\/]bank\.js$/.test(f))
+    .filter(f => !BANK_MODULE_FILES.test(f))
     .filter(f => WRITES_BANK.test(fs.readFileSync(f, 'utf8')))
     .map(f => path.relative(ROOT, f));
-check(offenders.length === 0, 'no runtime module outside shared/operations/bank.js writes a bank row', offenders);
+check(offenders.length === 0, 'no runtime module outside the bank module writes a bank row', offenders);
 
 console.log(`\nRESULT: ${pass} passed, ${fail} failed`);
 db.close();
