@@ -16,7 +16,7 @@ async function renderFarmerPayments() {
 
     const result = await window.api.getFarmerOutstanding();
     if (!result.success) {
-        container.innerHTML = `<div class="error">Failed to load data: ${result.error}</div>`;
+        container.innerHTML = `<div class="error">Failed to load data: ${escapeHtml(result.error)}</div>`;
         return;
     }
 

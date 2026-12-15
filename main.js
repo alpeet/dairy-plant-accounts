@@ -137,10 +137,83 @@ function remainingAttempts(username) {
  * Wrap a database IPC handler so it is only reachable after login.
  * This is the desktop equivalent of the web server's requireAuth() middleware.
  */
+// Role hierarchy mirrors the web server. Reads are open to every signed-in
+// role (including the read-only 'viewer'); writes and privileged calls are
+// checked here in the main process, never only in the renderer UI.
+const ROLE_LEVEL = { viewer: 0, agent: 1, staff: 2, operator: 3, accountant: 4, admin: 5 };
+function userHasRole(user, minRole) {
+    return !!user && (ROLE_LEVEL[user.role] || 0) >= (ROLE_LEVEL[minRole] || 0);
+}
+
+// Channels that need more than the default. Everything else that mutates data
+// defaults to 'operator'; read verbs default to 'viewer'.
+function requiredRoleForChannel(channel) {
+    const explicit = {
+        'db:settings:save': 'admin',
+        'db:cleanup:security-code': 'admin',
+        'db:cleanup:perform': 'admin',
+        'db:fresh-start:backup-save-as': 'admin',
+        'db:backup': 'admin',
+        'db:backup:delete': 'admin',
+        'db:backup:download': 'admin',
+        'db:restore': 'admin',
+        'db:restore:from-file': 'admin',
+        'excel:import-file': 'admin',
+        'excel:sync': 'admin',
+        'data-csv:import': 'admin',
+        'db:partners:capital-list': 'accountant',
+        'db:partners:capital-get': 'accountant',
+        'db:partners:capital-save': 'accountant',
+        'db:partners:capital-delete': 'accountant',
+        'db:partners:statement': 'accountant',
+        'db:partners:with-balance': 'accountant',
+        'db:audit:logs': 'accountant',
+        'db:integrity:run': 'accountant',
+        'db:pdc:clear': 'accountant',
+        'db:pdc:bounce': 'accountant',
+        'db:pdc:cancel': 'accountant',
+        'db:pdc:delete': 'admin',
+        'db:lab:settings-save': 'admin',
+        'db:prod-settings:overheads-delete': 'admin',
+        'db:prod-settings:yields-delete': 'admin',
+        'db:costing:opening-lots': 'admin',
+        'db:bank:statement-pick': 'operator',
+        'db:bank:statement-preview': 'operator',
+        'db:bank:statement-commit': 'operator'
+    };
+    if (explicit[channel]) return explicit[channel];
+    // Read-only channels: get/list/statement/report/etc. stay available to viewer.
+    const writeVerb = /:(save|delete|add|update|adjust|save-bulk|commit|preview|run|confirm|close|reverse|match|class|post|reconcile|transfer|status|deactivate|assign|merge|record|write-off|lot-cutover|send|retry-refresh|refresh-status|import|export|print|backup|restore|cleanup|seed|allocate|deposit|clear|bounce|cancel|save-as|-save|-delete)$/;
+    const parts = channel.split(':');
+    // Handle names like db:bank:statement-commit / db:lab:sample-save / db:partners:capital-save
+    if (/(save|delete|commit|confirm|close|reverse|record-wastage|write-off|lot-cutover|post-batch|draw|send-invoice|change-password|allocate|adjust|merge|assign|deactivate|seed)/.test(channel)) return 'operator';
+    if (/^export:/.test(channel)) return 'operator';
+    if (/^print:/.test(channel)) return 'viewer';
+    if (channel === 'data-csv:export-all') return 'operator';
+    if (writeVerb.test(channel)) return 'operator';
+    if (parts[0] === 'db' && /:(preview|suggest|calculate|classify|resolve|effective|run|preview-batch)/.test(channel)) return 'viewer';
+    return 'viewer';
+}
+
 function authHandle(channel, fn) {
     ipcMain.handle(channel, async (event, ...args) => {
         if (!currentUser || !db) {
             return { success: false, error: 'Not authenticated. Please login.' };
+        }
+        // Re-read the live user on every call: a deleted or disabled account
+        // must lose access immediately, not keep an in-memory session forever.
+        let live = null;
+        try {
+            live = db.prepare('SELECT id, username, role, is_active FROM users WHERE id = ?').get(currentUser.id);
+        } catch (e) { live = null; }
+        if (!live || live.is_active === 0) {
+            currentUser = null;
+            return { success: false, error: 'Session invalid. Please login again.' };
+        }
+        currentUser = { id: live.id, username: live.username, role: live.role };
+        const minRole = requiredRoleForChannel(channel);
+        if (!userHasRole(currentUser, minRole)) {
+            return { success: false, error: `Access denied. Requires '${minRole}' role or higher.` };
         }
         return fn(event, ...args);
     });
@@ -502,11 +575,17 @@ function createWindow() {
         return { action: 'deny' };
     });
 
-    // Never allow the window to navigate away from our app pages
+    // Never allow the window to navigate away from our app pages. Only files
+    // inside this application folder are allowed (not arbitrary file:// paths).
+    const appRoot = path.resolve(__dirname) + path.sep;
     mainWindow.webContents.on('will-navigate', (event, url) => {
-        if (!url.startsWith('file://')) {
-            event.preventDefault();
-        }
+        try {
+            if (url.startsWith('file://')) {
+                const target = path.resolve(decodeURIComponent(new URL(url).pathname));
+                if (target.startsWith(appRoot)) return;
+            }
+        } catch (e) { /* fall through to deny */ }
+        event.preventDefault();
     });
 
     if (process.env.NODE_ENV === 'development') {
@@ -542,8 +621,8 @@ ipcMain.handle('auth:setup', async (event, { username, password } = {}) => {
     if (auth.countUsers(db) > 0) {
         return { success: false, error: 'Setup has already been completed.' };
     }
-    if (!password || String(password).length < 4) {
-        return { success: false, error: 'Password must be at least 4 characters.' };
+    if (!password || String(password).length < 8) {
+        return { success: false, error: 'Password must be at least 8 characters.' };
     }
     const result = auth.createUser(db, { username, password, role: 'admin' });
     if (!result.success) return result;
@@ -627,6 +706,7 @@ ipcMain.handle('auth:users:delete', async (event, id) => {
 
 // auth:users:change-password — change own password (any authenticated user)
 ipcMain.handle('auth:users:change-password', async (event, { currentPassword, newPassword } = {}) => {
+    if (!currentUser || !db) return { success: false, error: 'Not authenticated. Please login.' };
     return auth.changePassword(db, currentUser.id, currentPassword, newPassword);
 });
 
@@ -800,7 +880,7 @@ authHandle('db:sales:get', async (event, id) => {
 });
 
 authHandle('db:sales:save', async (event, saleData) => {
-    return safeRun(() => ops.saveSale(db, saleData));
+    return safeRun(() => ops.saveSale(db, { ...(saleData || {}), created_by: currentUser && currentUser.id }));
 });
 
 authHandle('db:sales:delete', async (event, id) => {
@@ -817,7 +897,7 @@ authHandle('db:purchases:get', async (event, id) => {
 });
 
 authHandle('db:purchases:save', async (event, purchaseData) => {
-    return safeRun(() => ops.savePurchase(db, purchaseData));
+    return safeRun(() => ops.savePurchase(db, { ...(purchaseData || {}), created_by: currentUser && currentUser.id }));
 });
 
 authHandle('db:purchases:delete', async (event, id) => {
@@ -837,7 +917,7 @@ authHandle('db:milk:save', async (event, data) => {
     // A rate that departs from the supplier's calculated rate needs a reason.
     const overrideError = ops.rateOverrideError(db, data || {});
     if (overrideError) return { success: false, error: overrideError };
-    return safeRun(() => ops.saveMilkCollection(db, data));
+    return safeRun(() => ops.saveMilkCollection(db, { ...(data || {}), created_by: currentUser && currentUser.id }));
 });
 
 authHandle('db:milk:delete', async (event, id) => {
@@ -995,7 +1075,7 @@ authHandle('db:payments:delete', async (event, id) => {
 });
 
 authHandle('db:payments:update', async (event, data) => {
-    return safeRun(() => ops.updatePayment(db, data));
+    return safeRun(() => ops.updatePayment(db, { ...(data || {}), changed_by: currentUser && currentUser.id }));
 });
 
 // Advance applied against a purchase bill: no cash moves, no second payment.
@@ -1909,7 +1989,7 @@ authHandle('data-csv:import', async (event, { table, csv } = {}) => {
     if (!table) return { success: false, error: 'Table name is required' };
     if (!csv) return { success: false, error: 'CSV content is required' };
     try {
-        return dataCSV.importFromCSV(db, table, csv);
+        return dataCSV.importFromCSV(db, table, csv, currentUser && currentUser.id);
     } catch (err) {
         return { success: false, error: err.message };
     }

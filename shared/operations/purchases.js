@@ -9,7 +9,7 @@
  */
 
 const { logAudit } = require('./audit');
-const { round2 } = require('./accounting');
+const { round2, paymentStatus } = require('./accounting');
 const bsCalendar = require('../bs-calendar');
 const accountingDates = require('./accounting_dates');
 const { toStock, withDisplayUnits } = require('./unit_conversion');
@@ -68,34 +68,54 @@ function savePurchase(db, purchaseData) {
         const { id, bill_no, party_id, items: rawItems, subtotal: _subtotal, discount: _discount, tax: _tax,
                 transport_charges: _transport, extra_charges: _extra, grand_total: _grandTotal, paid_amount: _paidAmount,
                 payment_mode, status, notes } = purchaseData;
-        // D11 precision policy (req 39/40): new money writes are stored at
-        // 2 dp (headers, item amounts and rates). Historical rows stay as-is
-        // (req 47); every aggregate sums as Σ round2(row).
-        const subtotal = round2(_subtotal);
-        const discount = round2(_discount);
-        const tax = round2(_tax);
-        const transport_charges = round2(_transport);
-        const extra_charges = round2(_extra);
-        const grand_total = round2(_grandTotal);
-        const paid_amount = round2(_paidAmount);
-        const { date, accounting_date } = dates;
-        // Each line keeps exactly what was entered (quantity, unit, rate,
-        // amount) and gains the stock quantity it represents. A unit that
-        // cannot be converted is refused here — never guessed.
-        const items = (rawItems || []).map(it => {
+        // SECURITY: derive every money value on the server. Client totals and
+        // line amounts are never trusted; a mismatched claimed total is refused.
+        if (!Array.isArray(rawItems) || rawItems.length === 0) throw new Error('At least one purchase item is required');
+        if (!Number.isFinite(Number(party_id)) || Number(party_id) <= 0) throw new Error('A valid supplier is required');
+        if (!db.prepare('SELECT id FROM parties WHERE id = ?').get(party_id)) throw new Error('Supplier not found');
+        const money = (v, label) => {
+            const n = Number(v == null || v === '' ? 0 : v);
+            if (!Number.isFinite(n) || n < 0 || n > 1e12) throw new Error(`${label} must be a non-negative number`);
+            return round2(n);
+        };
+        const items = rawItems.map(it => {
+            const qty = Number(it.quantity);
+            const rate = Number(it.rate);
+            if (!Number.isFinite(qty) || qty <= 0 || qty > 1e9) throw new Error('Each purchase quantity must be greater than 0');
+            if (!Number.isFinite(rate) || rate < 0 || rate > 1e9) throw new Error('Each purchase rate must be a non-negative number');
             const product = it.product_id
                 ? db.prepare('SELECT * FROM products WHERE id = ?').get(it.product_id)
                 : null;
-            const conv = toStock(product, it.quantity, it.unit);
-            if (!conv.ok) throw new Error(`${it.product_name || it.name || 'Purchase line'}: ${conv.error}`);
+            if (!product) throw new Error('Selected product was not found');
+            const productName = String(it.product_name || it.name || product.name || '').trim();
+            if (productName.length > 100) throw new Error('Purchase item name is too long (max 100 characters)');
+            const conv = toStock(product, qty, it.unit);
+            if (!conv.ok) throw new Error(`${productName || 'Purchase line'}: ${conv.error}`);
             return {
                 ...it,
-                rate: round2(it.rate),
-                amount: round2(it.amount != null ? it.amount : (Number(it.quantity) || 0) * (Number(it.rate) || 0)),
+                product_name: productName || it.product_name || it.name,
+                quantity: qty,
+                rate: round2(rate),
+                amount: round2(qty * rate),
                 stock_quantity: conv.stock_qty,
                 stock_unit: conv.stock_unit
             };
         });
+        const subtotal = round2(items.reduce((s, it) => s + it.amount, 0));
+        const discount = money(_discount, 'Discount');
+        if (discount > subtotal + 0.005) throw new Error('Discount cannot exceed the subtotal');
+        const tax = money(_tax, 'Tax');
+        const transport_charges = money(_transport, 'Transport charges');
+        const extra_charges = money(_extra, 'Extra charges');
+        const grand_total = round2(subtotal - discount + tax + transport_charges + extra_charges);
+        if (grand_total < 0) throw new Error('Purchase total cannot be negative');
+        const paid_amount = money(_paidAmount, 'Paid amount');
+        if (paid_amount > grand_total + 0.005) throw new Error('Paid amount cannot exceed the purchase total');
+        if (_grandTotal !== undefined && _grandTotal !== null && _grandTotal !== '' && Math.abs(round2(_grandTotal) - grand_total) > 0.01) {
+            throw new Error(`Purchase total does not match the items (expected ${grand_total}, received ${round2(_grandTotal)})`);
+        }
+        const derivedStatus = paymentStatus(paid_amount, grand_total);
+        const { date, accounting_date } = dates;
 
         if (id) {
             // ── Revert old purchase ──
@@ -126,7 +146,7 @@ function savePurchase(db, purchaseData) {
                 "UPDATE purchases SET bill_no=?, date=?, accounting_date=?, accounting_date_source=?, party_id=?, subtotal=?, discount=?, tax=?, transport_charges=?, extra_charges=?, grand_total=?, paid_amount=?, payment_mode=?, status=?, notes=?, updated_at=datetime('now','localtime') WHERE id=?"
             ).run(bill_no, date, accounting_date, dates.source, party_id, subtotal, discount, tax,
                   transport_charges || 0, extra_charges || 0,
-                  grand_total, paid_amount, payment_mode, status, notes, id);
+                  grand_total, paid_amount, payment_mode, derivedStatus, notes, id);
 
             // Re-insert items with stock addition
             for (const item of items) {
@@ -158,7 +178,7 @@ function savePurchase(db, purchaseData) {
                 "INSERT INTO purchases (bill_no, date, accounting_date, accounting_date_source, party_id, subtotal, discount, tax, transport_charges, extra_charges, grand_total, paid_amount, payment_mode, status, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
             ).run(bill_no, date, accounting_date, dates.source, party_id, subtotal, discount, tax,
                   transport_charges || 0, extra_charges || 0,
-                  grand_total, paid_amount, payment_mode, status, notes);
+                  grand_total, paid_amount, payment_mode, derivedStatus, notes);
             const purchaseId = result.lastInsertRowid;
 
             for (const item of items) {

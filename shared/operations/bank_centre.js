@@ -97,7 +97,10 @@ function _normalizeDate(value, mode) {
 // ── Categories ─────────────────────────────────────────────────────────────
 function listBankCategories(db, opts = {}) {
     const where = opts.include_inactive ? '1=1' : 'is_active = 1';
-    return db.prepare(`SELECT * FROM bank_categories WHERE ${where} ORDER BY sort_order, name`).all();
+    return db.prepare(`SELECT c.*,
+            (SELECT COUNT(*) FROM bank_transactions t WHERE t.category_id = c.id) usage
+        FROM bank_categories c WHERE ${where.replace(/\bis_active\b/g, 'c.is_active')}
+        ORDER BY c.sort_order, c.name`).all();
 }
 
 function saveBankCategory(db, data = {}, userId = null) {
@@ -494,7 +497,10 @@ function getBankDashboard(db, params = {}) {
     ensureBankAccounts(db);
     const from = params.from_date || '';
     const to = params.to_date || '';
-    const accounts = db.prepare('SELECT * FROM bank_accounts ORDER BY id').all();
+    const accountId = params.account_id ? Number(params.account_id) : null;
+    const accounts = accountId
+        ? db.prepare('SELECT * FROM bank_accounts WHERE id = ? ORDER BY id').all(accountId)
+        : db.prepare('SELECT * FROM bank_accounts ORDER BY id').all();
     const perAccount = accounts.map(a => {
         const before = from
             ? db.prepare(`SELECT COALESCE(SUM(credit),0) c, COALESCE(SUM(debit),0) d FROM bank_transactions
@@ -516,22 +522,39 @@ function getBankDashboard(db, params = {}) {
         debit: perAccount.reduce((s, a) => s + a.debit, 0),
         net: perAccount.reduce((s, a) => s + a.credit - a.debit, 0)
     };
-    const categories = db.prepare(`SELECT COALESCE(txn_category, 'other') category,
-            COALESCE(SUM(credit),0) credit, COALESCE(SUM(debit),0) debit, COUNT(*) n
-        FROM bank_transactions
-        ${from || to ? 'WHERE ' + [from ? 'date >= ?' : '', to ? 'date <= ?' : ''].filter(Boolean).join(' AND ') : ''}
-        GROUP BY COALESCE(txn_category, 'other') ORDER BY (SUM(credit) + SUM(debit)) DESC`).all(...[from, to].filter(v => v));
+    const where = [];
+    const catArgs = [];
+    if (accountId) { where.push('b.account_id = ?'); catArgs.push(accountId); }
+    if (from) { where.push('b.date >= ?'); catArgs.push(from); }
+    if (to) { where.push('b.date <= ?'); catArgs.push(to); }
+    // A category with a row in bank_categories shows its name; a legacy value
+    // (the built-in ones such as 'withdrawal') shows a readable label, never the
+    // raw key.
+    const categories = db.prepare(`SELECT COALESCE(NULLIF(c.name, ''), CASE COALESCE(b.txn_category, 'other')
+                WHEN 'withdrawal' THEN 'Withdrawal'
+                WHEN 'deposit' THEN 'Deposit'
+                WHEN 'transfer_in' THEN 'Transfer In'
+                WHEN 'transfer_out' THEN 'Transfer Out'
+                WHEN 'bank_charge' THEN 'Bank Charge'
+                WHEN 'interest' THEN 'Interest'
+                WHEN 'other' THEN 'Other'
+                ELSE COALESCE(b.txn_category, 'Other') END) category,
+            COALESCE(SUM(b.credit),0) credit, COALESCE(SUM(b.debit),0) debit, COUNT(*) n
+        FROM bank_transactions b LEFT JOIN bank_categories c ON c.id = b.category_id
+        ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
+        GROUP BY 1 ORDER BY (SUM(b.credit) + SUM(b.debit)) DESC`).all(...catArgs);
     const recent = db.prepare(`SELECT b.id, b.date, b.reference_no, b.description, b.counterparty_name,
             b.debit, b.credit, b.txn_category, b.recon_status, COALESCE(a.bank_name,'') account_name
         FROM bank_transactions b LEFT JOIN bank_accounts a ON a.id = b.account_id
-        ORDER BY b.date DESC, b.id DESC LIMIT 10`).all();
+        ${accountId ? 'WHERE b.account_id = ?' : ''}
+        ORDER BY b.date DESC, b.id DESC LIMIT 10`).all(...(accountId ? [accountId] : []));
     const counts = db.prepare(`SELECT
-            SUM(CASE WHEN recon_status <> 'reconciled' OR recon_status IS NULL THEN 1 ELSE 0 END) unreconciled,
-            SUM(CASE WHEN COALESCE(verification_status,'') <> 'verified' THEN 1 ELSE 0 END) unverified,
-            SUM(CASE WHEN COALESCE(status,'posted') <> 'posted' THEN 1 ELSE 0 END) not_posted,
-            SUM(CASE WHEN reference_no IS NULL OR reference_no = '' OR reference_no = 'QR-089' THEN 1 ELSE 0 END) weak_reference,
+            COALESCE(SUM(CASE WHEN recon_status <> 'reconciled' OR recon_status IS NULL THEN 1 ELSE 0 END),0) unreconciled,
+            COALESCE(SUM(CASE WHEN COALESCE(verification_status,'') <> 'verified' THEN 1 ELSE 0 END),0) unverified,
+            COALESCE(SUM(CASE WHEN COALESCE(status,'posted') <> 'posted' THEN 1 ELSE 0 END),0) not_posted,
+            COALESCE(SUM(CASE WHEN reference_no IS NULL OR reference_no = '' OR reference_no = 'QR-089' THEN 1 ELSE 0 END),0) weak_reference,
             COUNT(*) total
-        FROM bank_transactions`).get();
+        FROM bank_transactions ${accountId ? 'WHERE account_id = ?' : ''}`).get(...(accountId ? [accountId] : []));
     return { success: true, from_date: from, to_date: to, accounts: perAccount, totals, categories, recent, counts };
 }
 
@@ -615,9 +638,11 @@ function getBankReport(db, params = {}) {
             { key: 'reason', label: 'Note', width: 220 }
         ];
         totals = { debit: run.totals.statement_debit, credit: run.totals.statement_credit };
-        notes = `Statement closing ${run.totals.statement_closing == null ? 'not known' : run.totals.statement_closing.toFixed(2)} · ` +
-            `App closing ${run.totals.app_closing.toFixed(2)} · difference ${run.totals.difference.toFixed(2)}. ` +
+        const fmtAmt = v => (v == null || v === '' || isNaN(Number(v))) ? 'not known' : Number(v).toFixed(2);
+        notes = `Statement closing ${fmtAmt(run.totals.statement_closing)} · ` +
+            `App closing ${fmtAmt(run.totals.app_closing)} · difference ${fmtAmt(run.totals.difference)}. ` +
             'Nothing was adjusted to make the difference zero.';
+        if (run.no_statement_lines && run.note) notes += ' ' + run.note;
     } else if (key === 'category_analysis') {
         columns = [
             { key: 'category_name', label: 'Category', width: 220 },
@@ -626,7 +651,8 @@ function getBankReport(db, params = {}) {
             { key: 'n', label: 'Rows', align: 'right', width: 60 }
         ];
         rows = db.prepare(`SELECT COALESCE(c.name, b.txn_category, 'Other') category_name,
-                COALESCE(c.direction, 'both') direction,
+                CASE COALESCE(c.direction, 'both') WHEN 'credit' THEN 'Money in only'
+                    WHEN 'debit' THEN 'Money out only' ELSE 'Both' END direction,
                 SUM(b.credit) credit, SUM(b.debit) debit, COUNT(*) n
             FROM bank_transactions b
             LEFT JOIN bank_categories c ON c.name = CASE b.txn_category
@@ -663,7 +689,8 @@ function getBankReport(db, params = {}) {
         rows = db.prepare(`SELECT b.*, COALESCE(a.bank_name,'') account_name FROM bank_transactions b
             LEFT JOIN bank_accounts a ON a.id = b.account_id ${sql} ORDER BY b.transfer_group, b.id`).all(...f.args);
         totals = { debit: rows.reduce((s, r) => s + (r.debit || 0), 0), credit: rows.reduce((s, r) => s + (r.credit || 0), 0) };
-        notes = 'Each transfer has two linked legs with one transfer ID. Never income or expense.';
+        notes = 'Each transfer has two linked legs with one transfer ID. Never income or expense.'
+            + (rows.length ? '' : ' No linked transfer is recorded yet. Older rows with a Transfer In or Transfer Out category have no second leg, so they are not listed here.');
     } else if (key === 'unreconciled') {
         columns = [
             { key: 'date', label: 'Date', width: 90 },
@@ -855,6 +882,17 @@ function runReconciliation(db, params = {}, userId = null) {
         lines = db.prepare(`SELECT * FROM bank_statement_lines WHERE ${where.join(' AND ')} ORDER BY date, line_no`).all(...args);
     }
     const book = _bookRows(db, { account_id: accountId, from_date: params.from_date, to_date: params.to_date });
+
+    // A history import (for example the workbook sheets) put its rows straight
+    // into the book and stored no statement lines. Such a run has nothing to
+    // match, so tell the user why every row is "only in the book".
+    const noStatementLines = lines.length === 0;
+    const noLinesNote = noStatementLines
+        ? 'No statement lines are stored for this account or batch, so there is nothing to match. '
+            + 'The rows below come from an older history import and are already in the book. '
+            + 'Import the bank statement here to compare it line by line.'
+        : '';
+
     const used = new Set();
     const rows = [];
 
@@ -973,9 +1011,11 @@ function runReconciliation(db, params = {}, userId = null) {
         })();
         logAudit(db, 'bank_recon_runs', runId, 'create', null,
             db.prepare('SELECT * FROM bank_recon_runs WHERE id = ?').get(runId), userId);
-        return { success: true, run_id: runId, lines: rows, counts, totals, saved: true };
+        return { success: true, run_id: runId, lines: rows, counts, totals, saved: true,
+            no_statement_lines: noStatementLines, account_name: account.bank_name, note: noLinesNote };
     }
-    return { success: true, lines: rows, counts, totals, saved: false };
+    return { success: true, lines: rows, counts, totals, saved: false,
+        no_statement_lines: noStatementLines, account_name: account.bank_name, note: noLinesNote };
 }
 
 function getReconRun(db, runId) {

@@ -12,9 +12,12 @@ function showToast(message, type = 'success', duration = 4000) {
     toast.className = `toast toast-${type}`;
     toast.innerHTML = `
         <span class="toast-icon">${icons[type] || 'ℹ️'}</span>
-        <span class="toast-msg">${message}</span>
+        <span class="toast-msg"></span>
         <button class="toast-close" onclick="this.parentElement.remove()">&times;</button>
     `;
+    // SECURITY: toast text is always plain text (server errors can echo names,
+    // invoice numbers and other user-controlled fields).
+    toast.querySelector('.toast-msg').textContent = String(message == null ? '' : message);
     container.appendChild(toast);
     setTimeout(() => {
         if (toast.parentElement) {
@@ -159,12 +162,12 @@ function confirmAction(message, detail = '', okLabel = 'Yes, Delete', cancelLabe
                     <button class="close-btn" onclick="closeModal()">&times;</button>
                 </div>
                 <div class="modal-body">
-                    <div class="confirm-msg">${message}</div>
-                    ${detail ? `<div class="confirm-detail">${detail}</div>` : ''}
+                    <div class="confirm-msg">${escapeHtml(message)}</div>
+                    ${detail ? `<div class="confirm-detail">${escapeHtml(detail)}</div>` : ''}
                 </div>
                 <div class="modal-footer">
-                    <button class="btn btn-secondary" onclick="closeModal(); resolvePromise(false)">${cancelLabel}</button>
-                    <button class="btn btn-danger" onclick="closeModal(); resolvePromise(true)">${okLabel}</button>
+                    <button class="btn btn-secondary" onclick="closeModal(); resolvePromise(false)">${escapeHtml(cancelLabel)}</button>
+                    <button class="btn btn-danger" onclick="closeModal(); resolvePromise(true)">${escapeHtml(okLabel)}</button>
                 </div>
             </div>
         `);

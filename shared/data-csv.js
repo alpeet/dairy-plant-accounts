@@ -264,7 +264,12 @@ const TABLE_DEFS = [
  * Escape a value for CSV output.
  */
 function escapeCSV(val) {
-  const s = val === null || val === undefined ? '' : String(val);
+  let s = val === null || val === undefined ? '' : String(val);
+  // Neutralise spreadsheet formula injection without changing ordinary numbers
+  // (a plain negative/number value stays numeric).
+  if (/^[=+\-@\t\r]/.test(s) && !/^-?\d+(\.\d+)?$/.test(s)) {
+    s = "'" + s;
+  }
   if (s.includes(',') || s.includes('"') || s.includes('\n')) {
     return '"' + s.replace(/"/g, '""') + '"';
   }
@@ -412,7 +417,7 @@ function exportToCSV(db, tableName) {
  * @param {string} csvContent - Full CSV content
  * @returns {Object} { success, count, errors }
  */
-function importFromCSV(db, tableName, csvContent) {
+function importFromCSV(db, tableName, csvContent, userId = null) {
   const def = getTableDef(tableName);
   if (!def) return { success: false, error: 'Unknown table: ' + tableName };
 
@@ -496,6 +501,10 @@ function importFromCSV(db, tableName, csvContent) {
 
   try {
     trx();
+    try {
+      const { logAudit } = require('./operations/audit');
+      logAudit(db, tableName, null, 'import', null, { source: 'csv', rows: count, errors: errors.length }, userId);
+    } catch (e) { /* audit must never break the import */ }
     return { success: true, count, errors, table: tableName, displayName: def.displayName };
   } catch (err) {
     return { success: false, error: 'Import transaction failed: ' + err.message, count, errors };

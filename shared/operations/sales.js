@@ -223,31 +223,57 @@ function saveSale(db, saleData) {
                 discount_percent, tax: _tax, grand_total: _grandTotal, paid_amount: _paidAmount, payment_mode, notes } = saleData;
         // The browser may leave the number blank ("auto"): the server owns it.
         const invoice_no = _resolveInvoiceNo(db, _invoiceNo, date, id);
-        // D11 precision policy (req 39/40): NEW writes are stored at 2 dp —
-        // money fields, item amounts and rates. Historical rows are never
-        // rewritten (req 47); aggregates already sum as Σ round2(row).
-        const subtotal = round2(_subtotal);
-        const discount = round2(_discount);
-        const tax = round2(_tax);
-        const grand_total = round2(_grandTotal);
-        const paid_amount = round2(_paidAmount);
-        // The invoice keeps the entered quantity, unit, rate and amount; the
-        // stock quantity is what inventory and costing use. A line whose unit
-        // cannot be converted to the product's stock unit is refused.
-        const items = (rawItems || []).map(it => {
+        // SECURITY: financial values are calculated here, never trusted from
+        // the renderer/API. The client can only propose line quantity/rate and
+        // discount inputs; the server derives line amounts, subtotal and total.
+        if (!Array.isArray(rawItems) || rawItems.length === 0) throw new Error('At least one sale item is required');
+        if (!Number.isFinite(Number(party_id)) || Number(party_id) <= 0) throw new Error('A valid customer is required');
+        if (!db.prepare('SELECT id FROM parties WHERE id = ?').get(party_id)) throw new Error('Customer not found');
+        const money = (v, label) => {
+            const n = Number(v == null || v === '' ? 0 : v);
+            if (!Number.isFinite(n) || n < 0 || n > 1e12) throw new Error(`${label} must be a non-negative number`);
+            return round2(n);
+        };
+        const items = rawItems.map(it => {
+            const qty = Number(it.quantity);
+            const rate = Number(it.rate);
+            if (!Number.isFinite(qty) || qty <= 0 || qty > 1e9) throw new Error('Each sale quantity must be greater than 0');
+            if (!Number.isFinite(rate) || rate < 0 || rate > 1e9) throw new Error('Each sale rate must be a non-negative number');
             const product = it.product_id
                 ? db.prepare('SELECT * FROM products WHERE id = ?').get(it.product_id)
                 : null;
-            const conv = toStock(product, it.quantity, it.unit);
-            if (!conv.ok) throw new Error(`${it.product_name || it.name || 'Sale line'}: ${conv.error}`);
+            if (it.product_id && !product) throw new Error('Selected product was not found');
+            const productName = String(it.product_name || it.name || '').trim();
+            if (!product && !productName) throw new Error('Manual sale item needs a name');
+            if (productName.length > 100) throw new Error('Sale item name is too long (max 100 characters)');
+            const conv = toStock(product, qty, it.unit);
+            if (!conv.ok) throw new Error(`${productName || 'Sale line'}: ${conv.error}`);
             return {
                 ...it,
-                rate: round2(it.rate),
-                amount: round2(it.amount != null ? it.amount : (Number(it.quantity) || 0) * (Number(it.rate) || 0)),
+                product_name: productName || it.product_name || it.name,
+                quantity: qty,
+                rate: round2(rate),
+                amount: round2(qty * rate),
                 stock_quantity: conv.stock_qty,
                 stock_unit: conv.stock_unit
             };
         });
+        const subtotal = round2(items.reduce((s, it) => s + it.amount, 0));
+        const discountPct = money(discount_percent, 'Discount percent');
+        if (discountPct > 100) throw new Error('Discount percent cannot exceed 100');
+        let discount = money(_discount, 'Discount');
+        if (discountPct > 0) discount = round2((subtotal * discountPct) / 100);
+        if (discount > subtotal + 0.005) throw new Error('Discount cannot exceed the subtotal');
+        const tax = money(_tax, 'Tax');
+        const grand_total = round2(subtotal - discount + tax);
+        if (grand_total < 0) throw new Error('Invoice total cannot be negative');
+        const paid_amount = money(_paidAmount, 'Paid amount');
+        if (paid_amount > grand_total + 0.005) throw new Error('Paid amount cannot exceed the invoice total');
+        // Reject a tampered/incorrect client total instead of silently storing
+        // it. A matching total from the normal form passes unchanged.
+        if (_grandTotal !== undefined && _grandTotal !== null && _grandTotal !== '' && Math.abs(round2(_grandTotal) - grand_total) > 0.01) {
+            throw new Error(`Invoice total does not match the items (expected ${grand_total}, received ${round2(_grandTotal)})`);
+        }
         // The stored status is derived from the money received at invoice time
         // (currency-precision aware) — the dropdown value is not trusted, and
         // every read recomputes it from the actual receipts anyway.
@@ -286,7 +312,7 @@ function saveSale(db, saleData) {
             // Update sale record
             db.prepare(
                 "UPDATE sales SET invoice_no=?, date=?, party_id=?, subtotal=?, discount=?, discount_percent=?, tax=?, grand_total=?, paid_amount=?, payment_mode=?, status=?, notes=?, updated_at=datetime('now','localtime') WHERE id=?"
-            ).run(invoice_no, date, party_id, subtotal, discount, discount_percent, tax, grand_total, paid_amount, payment_mode, status, notes, id);
+            ).run(invoice_no, date, party_id, subtotal, discount, discountPct, tax, grand_total, paid_amount, payment_mode, status, notes, id);
 
             // Re-insert items with stock deduction (manual items without product_id skip stock)
             for (const item of items) {
@@ -342,7 +368,7 @@ function saveSale(db, saleData) {
             // ── New sale ──
             const result = db.prepare(
                 "INSERT INTO sales (invoice_no, date, party_id, subtotal, discount, discount_percent, tax, grand_total, paid_amount, payment_mode, status, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-            ).run(invoice_no, date, party_id, subtotal, discount, discount_percent, tax, grand_total, paid_amount, payment_mode, status, notes);
+            ).run(invoice_no, date, party_id, subtotal, discount, discountPct, tax, grand_total, paid_amount, payment_mode, status, notes);
             const saleId = result.lastInsertRowid;
 
             for (const item of items) {

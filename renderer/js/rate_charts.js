@@ -371,7 +371,7 @@ async function lookupEffectiveRate() {
     if (!resolved) {
         const rateResult = await window.api.getEffectiveRate(date, opts);
         if (!rateResult.success) {
-            document.getElementById('erResult').innerHTML = `<div style="color:var(--danger)">Error: ${rateResult.error}</div>`;
+            document.getElementById('erResult').innerHTML = `<div style="color:var(--danger)">Error: ${escapeHtml(rateResult.error)}</div>`;
             return;
         }
         const c = rateResult.data;

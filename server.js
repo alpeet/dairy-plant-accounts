@@ -62,6 +62,33 @@ const HOST = process.env.HOST || '0.0.0.0';
 // never set on the live HTTPS site.
 app.set('trust proxy', 1);
 
+// Security response headers. CSP allows the app's existing inline event
+// handlers/styles (the UI is not bundled), while blocking plugin/object and
+// framing abuse. XSS is mitigated primarily by output encoding in the UI.
+app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'");
+    next();
+});
+
+/** Run an operation and return its { success, ... } result without hiding errors. */
+function respondOp(res, fn) {
+    try {
+        res.json(fn());
+    } catch (err) {
+        res.json({ success: false, error: err.message });
+    }
+}
+
+/** Keep a user-supplied value safe for use inside an export filename. */
+function safeFilePart(value, fallback = 'export') {
+    const s = String(value == null ? '' : value).replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 80);
+    return s || fallback;
+}
+
 /** True when this request arrived over HTTPS (directly or via one proxy hop). */
 function isHttpsRequest(req) {
     if (req.secure) return true;
@@ -671,67 +698,54 @@ app.post('/api/auth/register', (req, res) => {
     if (process.env.DISABLE_REGISTRATION === '1' || process.env.DISABLE_REGISTRATION === 'true') {
         return res.status(403).json({ success: false, error: 'Account creation is disabled on this server. Please contact your administrator.' });
     }
-    // Allow public registration only on a fresh install (no operator/staff/etc yet)
-    const nonAdminCount = (() => {
-        try {
-            return db.prepare("SELECT COUNT(*) as count FROM users WHERE role != 'admin'").get().count;
-        } catch (e) { return 0; }
+    // Public registration is allowed ONLY while the database has zero users.
+    // Once any account exists (even when it is the only admin), creating a new
+    // account requires an authenticated admin. The first account is the admin.
+    const totalUsers = (() => {
+        try { return db.prepare('SELECT COUNT(*) AS count FROM users').get().count; } catch (e) { return 0; }
     })();
-    if (!isAdminToken(extractToken(req)) && nonAdminCount > 0) {
-        return res.status(403).json({ success: false, error: 'Account creation is currently restricted. Please contact your administrator.' });
+    const adminAuthed = isAdminToken(extractToken(req));
+    if (!adminAuthed && totalUsers > 0) {
+        return res.status(403).json({ success: false, error: 'Account creation is restricted. Ask your administrator to create your account.' });
     }
     const { username, password } = req.body || {};
 
     if (!username || !password) {
         return res.json({ success: false, error: 'Username and password are required' });
     }
-    if (username.length < 3) {
+    if (String(username).length < 3) {
         return res.json({ success: false, error: 'Username must be at least 3 characters' });
     }
-    if (password.length < auth.MIN_PASSWORD_LENGTH) {
+    if (String(password).length < auth.MIN_PASSWORD_LENGTH) {
         return res.json({ success: false, error: `Password must be at least ${auth.MIN_PASSWORD_LENGTH} characters` });
     }
 
     try {
-        const existing = db.prepare("SELECT id FROM users WHERE username = ?").get(username);
-        if (existing) {
-            return res.json({ success: false, error: 'Username already exists. Please choose another.' });
-        }
+        const role = (totalUsers === 0 || !adminAuthed) ? 'admin' : 'operator';
+        // On a fresh database the first account is admin; an admin may create
+        // an operator through this route. All other attempts were blocked above.
+        const finalRole = totalUsers === 0 ? 'admin' : (adminAuthed ? role : 'operator');
+        const result = auth.createUser(db, { username, password, role: finalRole });
+        if (!result.success) return res.json(result);
 
-        const hashed = auth.hashPassword(password);
-        db.prepare("INSERT INTO users (username, password_hash, role) VALUES (?, ?, 'operator')").run(username, hashed);
-
-        // Auto-login after registration (session mode — no remember me)
+        // Auto-login the new account (session mode — no remember me).
         const token = crypto.randomBytes(32).toString('hex');
-        tokenStore.set(token, { createdAt: Date.now(), ttlMs: SESSION_TTL_MS, role: 'operator' });
-        res.cookie('auth_token', token, {
-            httpOnly: true,
-            sameSite: 'lax',
-            maxAge: SESSION_TTL_MS,
-            path: '/',
-        });
-
+        tokenStore.set(token, { createdAt: Date.now(), ttlMs: SESSION_TTL_MS, userId: result.data.id, role: result.data.role, username: result.data.username, rememberMe: false });
+        res.cookie('auth_token', token, sessionCookieOptions(req, SESSION_TTL_MS, false));
         return res.json({ success: true, data: { message: `Account '${username}' created successfully!` } });
     } catch (err) {
         return res.json({ success: false, error: err.message });
     }
 });
 
-// POST /api/auth/reset-password — Forgot password: reset any user's password
-// Public reset is allowed for an account that still uses the default password
-// (fresh install — the owner has not set a custom password yet). Accounts with
-// a custom password can only be reset by an authenticated admin.
+// POST /api/auth/reset-password — reset a user's password (ADMIN ONLY).
+// The old public "default password" path let anyone take over a legacy
+// admin123 account; password reset now always requires a logged-in admin.
 app.post('/api/auth/reset-password', (req, res) => {
     const { username, newPassword } = req.body || {};
     const adminAuthed = isAdminToken(extractToken(req));
-    if (!adminAuthed && username) {
-        try {
-            const target = db.prepare("SELECT password_hash FROM users WHERE username = ?").get(username);
-            const stillDefault = target && auth.isDefaultPassword(target.password_hash);
-            if (!stillDefault) {
-                return res.status(403).json({ success: false, error: 'This account already has a custom password. Only an administrator can reset it — log in as admin, or ask your admin.' });
-            }
-        } catch (e) { /* fall through to the shared checks below */ }
+    if (!adminAuthed) {
+        return res.status(403).json({ success: false, error: 'Only an administrator can reset a password. Log in as admin first.' });
     }
 
     if (!username || !newPassword) {
@@ -840,14 +854,15 @@ function requireAuth(req, res, next) {
         req.user = user;
     }
     // Fallback: env-var admin token (no userId). Resolve the real user row so
-    // the role is still authoritative; without a row there is no identity.
+    // the role is still authoritative. No row means no identity — never invent
+    // an admin from token claims.
     if (!req.user) {
-        const envUser = db.prepare("SELECT id, username, role FROM users WHERE username = ?").get(tokenData?.username || AUTH_USERNAME);
-        if (envUser) {
-            req.user = envUser;
-        } else {
-            req.user = { id: null, username: tokenData?.username || AUTH_USERNAME, role: tokenData?.role || 'admin' };
+        const envUser = db.prepare("SELECT id, username, role, is_active FROM users WHERE username = ?").get(tokenData?.username || AUTH_USERNAME);
+        if (!envUser || envUser.is_active === 0) {
+            tokenStore.delete(token);
+            return res.status(401).json({ success: false, error: 'Session invalid. Please log in again.' });
         }
+        req.user = envUser;
     }
 
     // ── Force password change: block the app while the default credential is in use ──
@@ -894,10 +909,14 @@ function requireRole(minRole) {
                     req.user = user;
                     role = user.role;
                 } else {
-                    role = tokenData.role;
-                    req.user = req.user || {};
-                    req.user.role = role;
-                    req.user.username = tokenData.username || AUTH_USERNAME;
+                    // No user row -> no role. Resolve the env admin row from DB.
+                    const envUser = db.prepare("SELECT id, username, role, is_active FROM users WHERE username = ?").get(tokenData.username || AUTH_USERNAME);
+                    if (!envUser || envUser.is_active === 0) {
+                        tokenStore.delete(token);
+                        return res.status(401).json({ success: false, error: 'Session invalid. Please log in again.' });
+                    }
+                    req.user = envUser;
+                    role = envUser.role;
                 }
             }
         }
@@ -1309,7 +1328,7 @@ app.post('/api/sales/get', (req, res) => {
 app.post('/api/sales/save', requireRole('operator'), (req, res) => {
     const validationError = validateSale(req.body);
     if (validationError) return res.json({ success: false, error: validationError });
-    res.json(safeRun(() => ops.saveSale(db, req.body)));
+    res.json(safeRun(() => ops.saveSale(db, { ...req.body, created_by: req.user?.id || null })));
 });
 
 app.post('/api/sales/delete', requireRole('operator'), (req, res) => {
@@ -1330,7 +1349,7 @@ app.post('/api/purchases/get', (req, res) => {
 app.post('/api/purchases/save', requireRole('operator'), (req, res) => {
     const validationError = validatePurchase(req.body);
     if (validationError) return res.json({ success: false, error: validationError });
-    res.json(safeRun(() => ops.savePurchase(db, req.body)));
+    res.json(safeRun(() => ops.savePurchase(db, { ...req.body, created_by: req.user?.id || null })));
 });
 
 app.post('/api/purchases/delete', requireRole('operator'), (req, res) => {
@@ -1354,7 +1373,7 @@ app.post('/api/milk/save', requireRole('operator'), (req, res) => {
     // A rate that departs from the supplier's calculated rate needs a reason.
     const overrideError = ops.rateOverrideError(db, req.body || {});
     if (overrideError) return res.json({ success: false, error: overrideError });
-    res.json(safeRun(() => ops.saveMilkCollection(db, req.body)));
+    res.json(safeRun(() => ops.saveMilkCollection(db, { ...req.body, created_by: req.user?.id || null })));
 });
 
 app.post('/api/milk/delete', requireRole('operator'), (req, res) => {
@@ -1517,7 +1536,7 @@ app.post('/api/prepaid-expenses/list', (req, res) => {
     res.json(safeRun(() => ops.listPrepaidExpenses(db, req.body || {})));
 });
 
-app.post('/api/prepaid-expenses/save', (req, res) => {
+app.post('/api/prepaid-expenses/save', requireRole('operator'), (req, res) => {
     res.json(safeRun(() => ops.savePrepaidExpense(db, req.body || {}, (req.user && req.user.id) || null)));
 });
 
@@ -1525,7 +1544,7 @@ app.post('/api/prepaid-expenses/summary', (req, res) => {
     res.json(safeRun(() => ops.getPrepaidSummary(db, req.body || {})));
 });
 
-app.post('/api/prepaid-expenses/seed-advance-rent', (req, res) => {
+app.post('/api/prepaid-expenses/seed-advance-rent', requireRole('operator'), (req, res) => {
     res.json(safeRun(() => ops.seedAdvanceRent(db, (req.user && req.user.id) || null)));
 });
 
@@ -1603,7 +1622,7 @@ app.post('/api/payments/delete', requireRole('operator'), (req, res) => {
 });
 
 app.post('/api/payments/update', requireRole('operator'), (req, res) => {
-    res.json(safeRun(() => ops.updatePayment(db, req.body)));
+    res.json(safeRun(() => ops.updatePayment(db, { ...(req.body || {}), changed_by: req.user?.id || null })));
 });
 
 // Advance applied against a purchase bill: no cash moves, no second payment.
@@ -1808,11 +1827,11 @@ app.post('/api/bank/save', requireRole('operator'), (req, res) => {
     if (req.body && req.body.id == null && !req.body.account_id) {
         return res.json({ success: false, error: 'Select a bank account before saving this transaction' });
     }
-    res.json(safeRun(() => ops.saveBankTransaction(db, req.body, req.user?.id)));
+    respondOp(res, () => ops.saveBankTransaction(db, req.body, req.user?.id));
 });
 
 app.post('/api/bank/delete', requireRole('operator'), (req, res) => {
-    res.json(safeRun(() => ops.deleteBankTransaction(db, req.body.id, req.user?.id)));
+    respondOp(res, () => ops.deleteBankTransaction(db, req.body.id, req.user?.id));
 });
 
 app.post('/api/bank/review-queue', (req, res) => {
@@ -1824,15 +1843,15 @@ app.post('/api/bank/statement', (req, res) => {
 });
 
 app.post('/api/bank/match', requireRole('operator'), (req, res) => {
-    res.json(safeRun(() => ops.setBankMatch(db, req.body.id, req.body, req.user?.id)));
+    respondOp(res, () => ops.setBankMatch(db, req.body.id, req.body, req.user?.id));
 });
 
 app.post('/api/bank/classify', requireRole('operator'), (req, res) => {
-    res.json(safeRun(() => ops.setBankAccountingClass(db, req.body.id, req.body.accounting_class, req.user?.id)));
+    respondOp(res, () => ops.setBankAccountingClass(db, req.body.id, req.body.accounting_class, req.user?.id));
 });
 
 app.post('/api/bank/post', requireRole('operator'), (req, res) => {
-    res.json(safeRun(() => ops.postBankToLedger(db, req.body.id)));
+    respondOp(res, () => ops.postBankToLedger(db, req.body.id));
 });
 
 // ── Multi-bank accounts ──
@@ -1847,16 +1866,16 @@ app.post('/api/bank/account/save', requireRole('operator'), (req, res) => {
     res.json(r.success === false ? r : { success: true, data: r.data });
 });
 app.post('/api/bank/account/status', requireRole('operator'), (req, res) => {
-    res.json(safeRun(() => ops.setBankAccountStatus(db, req.body.id, req.body.status, req.user?.id)));
+    respondOp(res, () => ops.setBankAccountStatus(db, req.body.id, req.body.status, req.user?.id));
 });
 app.post('/api/bank/account/delete', requireRole('operator'), (req, res) => {
-    res.json(safeRun(() => ops.deleteBankAccount(db, req.body.id, req.user?.id)));
+    respondOp(res, () => ops.deleteBankAccount(db, req.body.id, req.user?.id));
 });
 app.post('/api/bank/transfer', requireRole('operator'), (req, res) => {
-    res.json(safeRun(() => ops.saveBankTransfer(db, req.body || {}, req.user?.id)));
+    respondOp(res, () => ops.saveBankTransfer(db, req.body || {}, req.user?.id));
 });
 app.post('/api/bank/reconcile', requireRole('operator'), (req, res) => {
-    res.json(safeRun(() => ops.reconcileBank(db, req.body || {}, req.user?.id)));
+    respondOp(res, () => ops.reconcileBank(db, req.body || {}, req.user?.id));
 });
 app.post('/api/bank/export', requireAuth, (req, res) => {
     try {
@@ -1926,7 +1945,8 @@ app.post('/api/bank/reverse', requireRole('operator'), (req, res) => {
 app.post('/api/bank/report/export', requireAuth, (req, res) => {
     try {
         const { exportBankReportExcel } = require('./shared/export-bank-centre');
-        const out = path.join(dbDir, `Bank_Report_${(req.body && req.body.report) || 'bank_book'}.xlsx`);
+        const reportKey = safeFilePart((req.body && req.body.report) || 'bank_book', 'bank_book');
+        const out = path.join(dbDir, `Bank_Report_${reportKey}.xlsx`);
         const r = exportBankReportExcel(db, out, req.body || {});
         if (!r.success) return res.json(r);
         res.download(r.filePath, path.basename(out), (err) => {
@@ -2204,7 +2224,9 @@ app.post('/api/production/process-types', (req, res) => {
 // ──────────────────────────────────────────────────────────────
 app.post('/api/costing/lot-cutover', (req, res) => {
     if (req.body && req.body.date) {
-        return res.json(safeRun(() => ops.setLotCutover(db, req.body.date)));
+        return requireRole('operator')(req, res, () => {
+            res.json(safeRun(() => ops.setLotCutover(db, req.body.date)));
+        });
     }
     res.json(safeRun(() => ops.getLotCutover(db)));
 });
@@ -2681,7 +2703,7 @@ app.post('/api/export/purchase-vs-sales', requireAuth, (req, res) => {
     try {
         const { exportPurchaseVsSalesExcel } = require('./shared/export-purchase-vs-sales');
         const body = req.body || {};
-        const fileName = `Purchase_vs_Sales_${(body.from_date || 'start')}_to_${(body.to_date || 'end')}.xlsx`;
+        const fileName = `Purchase_vs_Sales_${safeFilePart(body.from_date, 'start')}_to_${safeFilePart(body.to_date, 'end')}.xlsx`;
         const outputPath = path.join(dbDir, fileName);
         const result = exportPurchaseVsSalesExcel(db, outputPath, body);
         if (result.success) {
@@ -2762,7 +2784,7 @@ app.post('/api/export/lab', requireAuth, (req, res) => {
 app.post('/api/export/lab-report', requireAuth, (req, res) => {
     try {
         const { exportLabReportExcel } = require('./shared/export-lab');
-        const kind = (req.body && req.body.kind) || 'daily_quality';
+        const kind = safeFilePart((req.body && req.body.kind) || 'daily_quality', 'daily_quality');
         const outputPath = path.join(dbDir, `Lab_${kind}.xlsx`);
         const result = exportLabReportExcel(db, outputPath, kind, req.body || {});
         if (result.success) {
@@ -2856,12 +2878,12 @@ app.post('/api/data-csv/export', requireRole('staff'), (req, res) => {
 });
 
 // POST /api/data-csv/import — Import CSV data into a table
-app.post('/api/data-csv/import', requireRole('operator'), (req, res) => {
+app.post('/api/data-csv/import', requireRole('admin'), (req, res) => {
     const { table, csv } = req.body || {};
     if (!table) return res.json({ success: false, error: 'Table name is required' });
     if (!csv) return res.json({ success: false, error: 'CSV content is required' });
     try {
-        const result = dataCSV.importFromCSV(db, table, csv);
+        const result = dataCSV.importFromCSV(db, table, csv, req.user?.id || null);
         res.json(result);
     } catch (err) {
         res.json({ success: false, error: err.message });

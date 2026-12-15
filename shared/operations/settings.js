@@ -72,10 +72,13 @@ const { logAudit } = require('./audit');
 // screen only needs to know that a value is saved, so it gets a marker instead
 // of the token; an empty field on save means "keep the saved value".
 const WHATSAPP_SECRET_KEYS = ['wa_access_token', 'wa_app_secret'];
+// All credentials stay in the main process/server. The UI only learns whether
+// a value is saved; an empty field on save means "keep the saved value".
+const UI_MASKED_SECRET_KEYS = ['wa_access_token', 'wa_app_secret', 'smtp_pass', 'security_code_hash'];
 
 function getSettingsForUi(db) {
     const settings = getSettings(db);
-    for (const key of WHATSAPP_SECRET_KEYS) {
+    for (const key of UI_MASKED_SECRET_KEYS) {
         if (Object.prototype.hasOwnProperty.call(settings, key)) {
             settings[key] = settings[key] ? '__SAVED__' : '';
         }

@@ -119,7 +119,7 @@ async function renderSettings() {
                         </div>
                         <div class="form-group">
                             <label>SMTP Password / App Password</label>
-                            <input type="password" class="form-control" name="smtp_pass" value="${escapeHtml(settings.smtp_pass || '')}" placeholder="••••••••" autocomplete="new-password">
+                            <input type="password" class="form-control" name="smtp_pass" value="" placeholder="${settings.smtp_pass ? '•••••• saved — leave blank to keep' : '••••••••'}" autocomplete="new-password">
                         </div>
                     </div>
                     <div class="form-row">
@@ -1143,6 +1143,7 @@ async function saveSettings() {
     // because the operator changed an unrelated setting.
     if (!settings.wa_access_token) delete settings.wa_access_token;
     if (!settings.wa_app_secret) delete settings.wa_app_secret;
+    if (!settings.smtp_pass || settings.smtp_pass === '__SAVED__') delete settings.smtp_pass;
 
     // Signature image: picked file wins; otherwise honour the remove checkbox
     if (window._pendingSignature) {

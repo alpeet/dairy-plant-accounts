@@ -17,7 +17,7 @@ async function renderPurchases() {
 
     const result = await window.api.getPurchases(purchasesFilter);
     if (!result.success) {
-        container.innerHTML = `<div class="error">Failed to load purchases: ${result.error}</div>`;
+        container.innerHTML = `<div class="error">Failed to load purchases: ${escapeHtml(result.error)}</div>`;
         return;
     }
 

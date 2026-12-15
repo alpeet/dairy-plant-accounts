@@ -131,10 +131,19 @@ function saveMilkCollection(db, data) {
         // has to compute the payable by hand (spec Phase 4). Either way it is
         // stored at currency precision (2 dp): sub-paisa amounts were the root
         // cause of the ledger-vs-summary Rs 0.05 reconciliation difference.
-        const qty = Number(quantity_liters) || 0;
-        const rawAmount = (amount === undefined || amount === null || amount === '')
-            ? effRate * qty : (Number(amount) || 0);
-        const effAmount = Math.round((Number(rawAmount) || 0) * 100) / 100;
+        // SECURITY: quantity, rate and amount are validated and the amount is
+        // derived here (rate x litres). A client-supplied amount is never trusted.
+        const qty = Number(quantity_liters);
+        if (!Number.isFinite(qty) || qty <= 0 || qty > 1e7) throw new Error('Milk quantity must be greater than 0');
+        if (!Number.isFinite(Number(effRate)) || Number(effRate) < 0 || Number(effRate) > 1e9) throw new Error('Milk rate must be a non-negative number');
+        const fatCheck = fat_percent === undefined || fat_percent === null || fat_percent === '' ? 0 : Number(fat_percent);
+        const snfCheck = snf_percent === undefined || snf_percent === null || snf_percent === '' ? 0 : Number(snf_percent);
+        if (!Number.isFinite(fatCheck) || fatCheck < 0 || fatCheck > 100) throw new Error('Fat % must be between 0 and 100');
+        if (!Number.isFinite(snfCheck) || snfCheck < 0 || snfCheck > 100) throw new Error('SNF % must be between 0 and 100');
+        const effAmount = Math.round(Number(effRate) * qty * 100) / 100;
+        if (amount !== undefined && amount !== null && amount !== '' && Math.abs(Number(amount) - effAmount) > 0.01) {
+            throw new Error(`Milk amount does not match rate x quantity (expected ${effAmount}, received ${Number(amount) || 0})`);
+        }
 
         if (id) {
             // ── Revert old collection ──

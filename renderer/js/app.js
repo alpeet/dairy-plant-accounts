@@ -370,11 +370,11 @@ function forcePasswordChange() {
                 </div>
                 <div class="form-group">
                     <label>New Password</label>
-                    <input type="password" class="form-control" name="newPassword" required minlength="4" autocomplete="new-password" placeholder="At least 4 characters">
+                    <input type="password" class="form-control" name="newPassword" required minlength="8" autocomplete="new-password" placeholder="At least 8 characters">
                 </div>
                 <div class="form-group">
                     <label>Confirm New Password</label>
-                    <input type="password" class="form-control" name="confirmPassword" required minlength="4" autocomplete="new-password" placeholder="Re-enter new password">
+                    <input type="password" class="form-control" name="confirmPassword" required minlength="8" autocomplete="new-password" placeholder="Re-enter new password">
                 </div>
                 <div id="forcePasswordError" style="display:none;margin-top:8px;padding:8px 12px;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;color:#dc2626;font-size:13px"></div>
                 <button type="submit" id="forcePasswordBtn" class="btn btn-primary" style="width:100%;margin-top:16px">Change Password &amp; Continue</button>

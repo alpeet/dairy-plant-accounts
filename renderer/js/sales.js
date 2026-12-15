@@ -19,7 +19,7 @@ async function renderSales() {
 
     const result = await window.api.getSales(salesFilter);
     if (!result.success) {
-        container.innerHTML = `<div class="error">Failed to load sales: ${result.error}</div>`;
+        container.innerHTML = `<div class="error">Failed to load sales: ${escapeHtml(result.error)}</div>`;
         return;
     }
 

@@ -35,6 +35,14 @@ window._bcState = window._bcState || {
 
 function bcState() { return window._bcState; }
 
+// The desktop main process and the web server both answer with
+// { success, data }. Some calls answer flat. This returns the payload either way.
+function bcPayload(res) {
+    if (!res) return null;
+    if (res.success === false) return res;
+    return (res.data && typeof res.data === 'object') ? res.data : res;
+}
+
 async function bcAccounts() {
     const res = await window.api.getBankAccountsMasked({ include_inactive: true, reveal: bcState().reveal });
     return res && res.success ? (res.data || []) : [];
@@ -96,7 +104,9 @@ function bcFilters(accounts, extra) {
 }
 
 async function bcApplyFilters() {
-    bcState().account_id = document.getElementById('bcAccount')?.value || '';
+    const sel = document.getElementById('bcAccount');
+    bcState().account_id = sel?.value || '';
+    bcState().account_name = sel && sel.selectedIndex > 0 ? sel.options[sel.selectedIndex].textContent.trim() : '';
     bcState().from = document.getElementById('bcFrom')?.value || '';
     bcState().to = document.getElementById('bcTo')?.value || '';
     bcState().batch_id = document.getElementById('bcBatch')?.value || '';
@@ -107,8 +117,13 @@ async function bcApplyFilters() {
 // ── Dashboard ──────────────────────────────────────────────────────────────
 async function bcRenderDashboard() {
     const accounts = await bcAccounts();
-    const res = await window.api.getBankDashboard({ from_date: bcState().from || undefined, to_date: bcState().to || undefined });
-    const data = (res && res.success !== false && res.accounts) ? res : { accounts: [], totals: {}, categories: [], recent: [], counts: {} };
+    const res = await window.api.getBankDashboard({
+        account_id: bcState().account_id || undefined,
+        from_date: bcState().from || undefined,
+        to_date: bcState().to || undefined
+    });
+    const data = bcPayload(res) || {};
+    if (!data.accounts) data.accounts = [];
     const cards = data.accounts.map(a => `
         <div class="summary-card" style="margin:0;padding:12px">
             <span class="label" style="font-size:11px">${escapeHtml(a.bank_name)}${a.account_number ? ' · ' + escapeHtml(a.account_number) : ''}</span>
@@ -133,7 +148,7 @@ async function bcRenderDashboard() {
         <div class="summary-cards" style="grid-template-columns:repeat(auto-fit,minmax(210px,1fr))">
             ${cards || '<div style="font-size:12px;color:var(--text-light)">No bank accounts yet.</div>'}
         </div>
-        <div class="summary-cards" style="grid-template-columns:repeat(4,1fr);margin-top:8px">
+        <div class="summary-cards" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr));margin-top:8px">
             <div class="summary-card card-success" style="margin:0;padding:10px"><span class="label">Money In (filter)</span>
                 <span class="value" style="font-size:18px">${formatCurrency((data.totals || {}).credit || 0)}</span></div>
             <div class="summary-card card-danger" style="margin:0;padding:10px"><span class="label">Money Out (filter)</span>
@@ -146,7 +161,7 @@ async function bcRenderDashboard() {
         <p style="font-size:11px;color:var(--text-light);margin:8px 0 0">
             Balances are shown per account. They are never added into one figure, because each account has its own book.
         </p>
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px" class="bc-grid">
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px;margin-top:12px" class="bc-grid">
             <div class="table-container">
                 <h4 style="margin:0 0 6px">Movement by category</h4>
                 <table><thead><tr><th>Category</th><th class="text-right">In</th><th class="text-right">Out</th><th class="text-right">Rows</th></tr></thead>
@@ -258,7 +273,7 @@ async function bcPickFile() {
     if (!res || res.canceled) return;
     if (!res.success) { showToast(res.error || 'Could not read the file', 'error'); return; }
     bcState().account_id = accountId;
-    bcState().preview = res;
+    bcState().preview = bcPayload(res);
     bcState().src = { file_path: undefined, csv_text: undefined };
     // The desktop picker keeps the path in main; ask it again on re-preview by
     // keeping the file name and re-picking is not needed because main stores it
@@ -279,14 +294,15 @@ async function bcRefreshPreview(extra) {
         mapping: bcState().mapping
     }, src, extra || {});
     const res = await window.api.previewBankStatement(params);
-    if (!res || !res.success) { showToast((res && res.error) || 'Could not read the statement', 'error'); return; }
-    bcState().preview = res;
+    const data = bcPayload(res);
+    if (!data || !data.success) { showToast((data && data.error) || (res && res.error) || 'Could not read the statement', 'error'); return; }
+    bcState().preview = data;
     bcState().account_id = accountId || '';
-    bcState().mapping = res.mapping;
-    bcState().header_row = res.header_row;
-    bcState().sheet = res.sheet;
+    bcState().mapping = data.mapping;
+    bcState().header_row = data.header_row;
+    bcState().sheet = data.sheet;
     const box = document.getElementById('bcPreviewBox');
-    if (box) box.innerHTML = bcPreviewHtml(res);
+    if (box) box.innerHTML = bcPreviewHtml(data);
 }
 
 async function bcPreviewPasted() {
@@ -414,6 +430,8 @@ function bcReconHtml(rec) {
             <div class="summary-card" style="margin:0;padding:10px"><span class="label">App closing</span><span class="value" style="font-size:17px">${formatCurrency(t.app_closing || 0)}</span></div>
             <div class="summary-card ${t.difference ? 'card-danger' : 'card-success'}" style="margin:0;padding:10px"><span class="label">Difference</span><span class="value" style="font-size:17px">${t.difference == null ? '—' : formatCurrency(t.difference)}</span></div>
         </div>
+        ${rec.no_statement_lines ? `<p style="font-size:12px;margin:0 0 8px;color:var(--warning,#8a5a00)">
+            ${escapeHtml(rec.note || 'No statement lines are stored for this account or batch.')}</p>` : ''}
         ${t.difference ? `<p style="font-size:12px;color:var(--danger);margin:0 0 8px">
             The difference is reported as found. Check the unmatched rows below; the app will not adjust a transaction to close the gap.</p>` : ''}
         ${rec.run_id ? `<div style="margin-bottom:8px">
@@ -435,18 +453,18 @@ async function bcRunRecon() {
     bcState().batch_id = document.getElementById('bcBatch')?.value || '';
     bcState().from = document.getElementById('bcFrom')?.value || '';
     bcState().to = document.getElementById('bcTo')?.value || '';
-    const res = await window.api.runBankReconciliation({
-        account_id: accountId,
-        batch_id: bcState().batch_id || undefined,
-        from_date: bcState().from || undefined,
-        to_date: bcState().to || undefined,
-        save: true
-    });
+            const res = bcPayload(await window.api.runBankReconciliation({
+            account_id: accountId,
+            batch_id: bcState().batch_id || undefined,
+            from_date: bcState().from || undefined,
+            to_date: bcState().to || undefined,
+            save: true
+        }));
     if (!res || !res.success) { showToast((res && res.error) || 'Could not reconcile', 'error'); return; }
     bcState().recon = res;
     const run = res.run_id;
     if (run) {
-        const saved = await window.api.getBankReconRun(run);
+        const saved = bcPayload(await window.api.getBankReconRun(run));
         if (saved && saved.success) {
             const byLine = new Map();
             for (const m of saved.matches || []) {
@@ -460,6 +478,10 @@ async function bcRunRecon() {
         }
     }
     document.getElementById('bcReconBox').innerHTML = bcReconHtml(res);
+    if (res.no_statement_lines) {
+        showToast('Saved the run, but there were no statement lines to match.', 'warning');
+        return;
+    }
     showToast(`Reconciliation saved: ${(res.counts || {}).matched || 0} matched, ${(res.counts || {}).unmatched || 0} unmatched`);
 }
 
@@ -482,7 +504,7 @@ async function bcCloseRun(runId, status) {
 }
 
 async function bcOpenRun(runId) {
-    const res = await window.api.getBankReconRun(runId);
+    const res = bcPayload(await window.api.getBankReconRun(runId));
     if (!res || !res.success) { showToast((res && res.error) || 'Run not found', 'error'); return; }
     const rec = {
         run_id: res.run.id,
@@ -551,8 +573,17 @@ async function bcLoadReport() {
         from_date: bcState().from || undefined,
         to_date: bcState().to || undefined
     };
-    const res = await window.api.getBankReport(params);
-    if (!res || !res.success) { showToast((res && res.error) || 'Could not load the report', 'error'); return; }
+    const res = bcPayload(await window.api.getBankReport(params));
+    if (!res || !res.success) {
+        // Say it inside the report area too, so the page never looks empty.
+        const box0 = document.getElementById('bcReportBox');
+        if (box0) box0.innerHTML = `<div class="table-container" style="padding:16px">
+            <p style="font-size:12px;margin:0;color:var(--danger)">${escapeHtml((res && res.error) || 'Could not load the report')}</p>
+            ${bcState().report === 'reconciliation_statement' ? '<p style="font-size:12px;margin:8px 0 0">Pick one bank account above, then press Apply. Reconciliation is always for one account.</p>' : ''}
+        </div>`;
+        bcState().reportData = null;
+        return;
+    }
     bcState().reportData = res;
     const box = document.getElementById('bcReportBox');
     if (box) box.innerHTML = bcReportHtml(res);
@@ -567,10 +598,19 @@ function bcReportParams() {
     };
 }
 
-function bcBuildReportHtml() {
+async function bcReportSettings() {
+    if (typeof _settingsCache !== 'undefined' && _settingsCache) return _settingsCache;
+    if (window._settingsCache) return window._settingsCache;
+    if (typeof getSettingsCached === 'function') {
+        try { return (await getSettingsCached()) || {}; } catch (e) { /* print anyway */ }
+    }
+    return {};
+}
+
+function bcBuildReportHtml(settingsIn) {
     const rep = bcState().reportData;
     if (!rep) return '';
-    const settings = window._settingsCache || {};
+    const settings = settingsIn || (typeof _settingsCache !== 'undefined' && _settingsCache) || window._settingsCache || {};
     const money = (v) => (v == null || v === '' ? '' : formatCurrency(v));
     const head = (rep.columns || []).map(c => `<th style="text-align:${c.align === 'right' ? 'right' : 'left'}">${escapeHtml(c.label)}</th>`).join('');
     const body = (rep.rows || []).map(r => `<tr>${(rep.columns || []).map(c => {
@@ -578,23 +618,31 @@ function bcBuildReportHtml() {
         if (c.type === 'money') return `<td style="text-align:right">${v ? money(v) : '-'}</td>`;
         return `<td style="text-align:${c.align === 'right' ? 'right' : 'left'}">${escapeHtml(v == null ? '' : v)}</td>`;
     }).join('')}</tr>`).join('');
+    const f = rep.filters || {};
+    const accountLabel = bcState().account_name
+        || (f.account_id ? ('Account #' + f.account_id) : 'All bank accounts');
+    const period = (f.from_date || f.to_date)
+        ? `${f.from_date || 'beginning'} to ${f.to_date || 'today'}`
+        : 'All dates';
+    const totals = rep.totals ? `<tfoot><tr><td><strong>TOTALS</strong></td>${(rep.columns || []).slice(1).map(c =>
+        `<td style="text-align:${c.align === 'right' ? 'right' : 'left'}">${c.type === 'money' && rep.totals[c.key] != null
+            ? formatCurrency(rep.totals[c.key]) : escapeHtml(rep.totals[c.key] == null ? '' : rep.totals[c.key])}</td>`).join('')}</tr></tfoot>` : '';
     return `<div class="header"><h1>${escapeHtml(settings.business_name || 'Prarambha Account & Stock Management')}</h1>
         <h2>${escapeHtml(rep.title)}</h2>
-        <div style="font-size:12px">${rep.filters && rep.filters.account_id ? 'One account' : 'All bank accounts'}
-            · ${escapeHtml((rep.filters && rep.filters.from_date) || 'beginning')} → ${escapeHtml((rep.filters && rep.filters.to_date) || 'today')}</div></div>
-        <table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>
+        <div style="font-size:12px">${escapeHtml(accountLabel)} · ${escapeHtml(period)}</div></div>
+        <table><thead><tr>${head}</tr></thead><tbody>${body}</tbody>${totals}</table>
         ${rep.notes ? `<p style="font-size:11px">${escapeHtml(rep.notes)}</p>` : ''}
         <div class="footer"><div>Printed: ${new Date().toLocaleDateString('en-IN')}</div><div class="signature">Authorized Signature</div></div>`;
 }
 
-function bcPrintReport() {
+async function bcPrintReport() {
     if (!bcState().reportData || !(bcState().reportData.rows || []).length) { showToast('Load a report with data first', 'warning'); return; }
-    printHTML(bcBuildReportHtml());
+    await printHTML(bcBuildReportHtml(await bcReportSettings()));
 }
 
 async function bcPdfReport() {
     if (!bcState().reportData || !(bcState().reportData.rows || []).length) { showToast('Load a report with data first', 'warning'); return; }
-    await window.api.printToPDF({ html: bcBuildReportHtml() });
+    await window.api.printToPDF({ html: bcBuildReportHtml(await bcReportSettings()) });
 }
 
 async function bcExcelReport() {
@@ -623,6 +671,10 @@ async function bcExcelReport() {
 }
 
 // ── Categories ─────────────────────────────────────────────────────────────
+function bcDirectionLabel(value) {
+    return value === 'credit' ? 'Money in only' : value === 'debit' ? 'Money out only' : 'Both';
+}
+
 async function bcRenderCategories() {
     const res = await window.api.getBankCategories({ include_inactive: true });
     const rows = (res && res.success) ? (res.data || []) : [];
@@ -641,7 +693,7 @@ async function bcRenderCategories() {
         </div>
         <div class="table-container" style="margin-top:12px">
             <table><thead><tr><th>Category</th><th>Direction</th><th>Status</th><th>Rows using it</th></tr></thead>
-            <tbody>${rows.map(c => `<tr><td>${escapeHtml(c.name)}</td><td>${escapeHtml(c.direction)}</td>
+            <tbody>${rows.map(c => `<tr><td>${escapeHtml(c.name)}</td>                <td>${escapeHtml(bcDirectionLabel(c.direction))}</td>
                 <td>${c.is_active ? '<span class="badge badge-success">Active</span>' : '<span class="badge badge-secondary">Inactive</span>'}</td>
                 <td>${c.usage == null ? '' : c.usage}</td></tr>`).join('') ||
                 '<tr><td colspan="4" style="text-align:center;padding:16px;color:var(--text-light)">No categories</td></tr>'}</tbody></table>

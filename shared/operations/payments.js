@@ -41,6 +41,23 @@ function linkPaymentToBank() {
  * posting the matching double entry to the ledger.
  */
 function savePayment(db, payment) {
+    // SECURITY: validate every payment in the trusted layer (the desktop IPC
+    // path does not run the web validators). Amount must be positive, the party
+    // must exist and the date must be a real BS date.
+    if (!payment || typeof payment !== 'object') throw new Error('Payment data is required');
+    const amount = Number(payment.amount);
+    if (!Number.isFinite(amount) || amount <= 0 || amount > 1e12) throw new Error('Payment amount must be greater than 0');
+    if (!Number.isFinite(Number(payment.party_id)) || Number(payment.party_id) <= 0) throw new Error('A valid party is required');
+    if (!db.prepare('SELECT id FROM parties WHERE id = ?').get(payment.party_id)) throw new Error('Party not found');
+    if (!['receipt', 'payment', 'advance'].includes(String(payment.type || ''))) throw new Error('Payment type must be receipt, payment, or advance');
+    if (payment.mode && !['cash', 'bank', 'upi', 'cheque'].includes(String(payment.mode))) throw new Error('Payment mode must be cash, bank, upi, or cheque');
+    if (payment.transaction_type !== undefined && payment.transaction_type !== null && payment.transaction_type !== '' && !normalizeTransactionType(payment.transaction_type)) {
+        throw new Error('Unknown payment transaction type');
+    }
+    if (payment.notes && String(payment.notes).length > 500) throw new Error('Notes is too long (max 500 characters)');
+    if (payment.bank_reference && String(payment.bank_reference).length > 100) throw new Error('Bank reference is too long (max 100 characters)');
+    const bsCheck = require('../bs-calendar').validateBSDate(payment.date);
+    if (!bsCheck.valid) throw new Error('Payment date: ' + bsCheck.reason);
     // The receipt/payment date is when money moved; the accounting date is the
     // period it belongs to. They are stored independently (rent received on
     // 5 Nov for October keeps date=5 Nov, accounting_date=31 Oct).
@@ -357,9 +374,10 @@ function deletePayment(db, id) {
             ).run(payment.party_id, payment.date);
         }
 
-        // Delete ledger entries associated with this payment
+        // Delete every ledger leg associated with this payment (including
+        // advance/loan journal legs, which are not payment_received/made).
         db.prepare(
-            "DELETE FROM ledger_entries WHERE reference_type IN ('payment_made', 'payment_received') AND reference_id = ?"
+            "DELETE FROM ledger_entries WHERE reference_type IN ('payment_made', 'payment_received', 'adjustment', 'advance') AND reference_id = ?"
         ).run(id);
 
         // Undo the settlement counter on the purchase/expense this payment
@@ -412,7 +430,7 @@ function updatePayment(db, data) {
         if (dates.date !== existing.date || dates.accounting_date !== existing.accounting_date
             || data.mode !== existing.mode || newType !== existing.transaction_type) {
             db.prepare(
-                "DELETE FROM ledger_entries WHERE reference_type IN ('payment_made', 'payment_received') AND reference_id = ?"
+                "DELETE FROM ledger_entries WHERE reference_type IN ('payment_made', 'payment_received', 'adjustment', 'advance') AND reference_id = ?"
             ).run(data.id);
             postPaymentLedger(db, {
                 id: data.id,

@@ -312,7 +312,14 @@ function saveBankTransaction(db, data, userId = null) {
         debit, credit, payment_mode, bank_account, txn_type,
         party_id, match_status, remarks, account_id, txn_category
     } = data || {};
-    const amount = parseFloat(credit || 0) > 0 ? parseFloat(credit || 0) : (parseFloat(debit || 0) || 0);
+    const debitNum = Number(debit == null || debit === '' ? 0 : debit);
+    const creditNum = Number(credit == null || credit === '' ? 0 : credit);
+    if (!Number.isFinite(debitNum) || !Number.isFinite(creditNum) || debitNum < 0 || creditNum < 0 || debitNum > 1e12 || creditNum > 1e12) {
+        return { success: false, error: 'Debit and credit must be non-negative numbers' };
+    }
+    if (debitNum > 0 && creditNum > 0) return { success: false, error: 'A bank transaction cannot have both debit and credit' };
+    if (!(debitNum > 0) && !(creditNum > 0)) return { success: false, error: 'Enter a debit or credit amount greater than 0' };
+    const amount = creditNum > 0 ? creditNum : debitNum;
 
     // Every transaction belongs to one bank account. An explicit account is
     // validated; a name that matches a real account is used; anything else goes
@@ -331,6 +338,12 @@ function saveBankTransaction(db, data, userId = null) {
     const refTrim = String(reference_no || '').trim();
 
     if (id) {
+        // Reconciled rows are locked: only a reversal (a new audited row) may
+        // change their effect. Editing/deleting them would rewrite a checked
+        // statement silently.
+        if (oldRow && oldRow.recon_status === 'reconciled') {
+            return { success: false, error: 'This transaction is reconciled and cannot be edited. Reverse it with a reason instead.' };
+        }
         // Keep the idempotency key stable across edits: adopt ref:<ref> when a
         // reference is set (rejecting a clash with a different row), fall back
         // to content identity when the reference is cleared.
@@ -410,6 +423,9 @@ function deleteBankTransaction(db, id, userId = null) {
     ensureBankTable(db);
     const txn = db.prepare('SELECT * FROM bank_transactions WHERE id = ?').get(id);
     if (!txn) return { success: false, error: 'Bank transaction not found' };
+    if (txn.recon_status === 'reconciled') {
+        return { success: false, error: 'This transaction is reconciled and cannot be deleted. Reverse it with a reason instead.' };
+    }
     // One half of an inter-bank transfer is never deleted alone: the pair is
     // one movement, so both legs go together and both accounts stay correct.
     const group = String(txn.transfer_group || '');

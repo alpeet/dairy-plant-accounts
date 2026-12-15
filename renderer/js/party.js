@@ -17,7 +17,7 @@ async function renderParties() {
 
     const result = await window.api.getParties(partyFilter);
     if (!result.success) {
-        container.innerHTML = `<div class="error">Failed to load parties: ${result.error}</div>`;
+        container.innerHTML = `<div class="error">Failed to load parties: ${escapeHtml(result.error)}</div>`;
         return;
     }
 

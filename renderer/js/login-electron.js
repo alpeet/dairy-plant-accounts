@@ -88,8 +88,8 @@ document.addEventListener('DOMContentLoaded', async () => {
             showError(setupErrorEl, 'Username must be at least 3 characters.');
             return;
         }
-        if (password.length < 4) {
-            showError(setupErrorEl, 'Password must be at least 4 characters.');
+        if (password.length < 8) {
+            showError(setupErrorEl, 'Password must be at least 8 characters.');
             return;
         }
         if (password !== confirm) {
