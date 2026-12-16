@@ -1,6 +1,7 @@
 const { app, BrowserWindow, ipcMain, dialog, Menu, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const { fileURLToPath } = require('url');
 
 const ops = require('./shared/operations');
 const auth = require('./shared/auth');
@@ -394,6 +395,51 @@ function buildAppMenu() {
             label: 'File',
             submenu: [
                 {
+                    label: 'Update Data from Excel…',
+                    click: async () => {
+                        if (!mainWindow) return;
+                        if (!isAdmin()) {
+                            await dialog.showMessageBox(mainWindow, {
+                                type: 'info',
+                                title: 'Update Data from Excel',
+                                message: 'Administrator login required',
+                                detail: 'Sign in as an administrator to update data from Excel.'
+                            });
+                            return;
+                        }
+                        try {
+                            const started = await mainWindow.webContents.executeJavaScript(`(async () => {
+                                if (typeof window.navigateTo !== 'function') return false;
+                                window.navigateTo('settings');
+                                for (let i = 0; i < 60; i++) {
+                                    if (document.getElementById('excelImportResult') && typeof window.importExcelFromFile === 'function') break;
+                                    await new Promise(r => setTimeout(r, 100));
+                                }
+                                if (!document.getElementById('excelImportResult')) return false;
+                                if (typeof window.importExcelFromFile !== 'function') return false;
+                                window.importExcelFromFile();
+                                return true;
+                            })()`);
+                            if (!started) {
+                                await dialog.showMessageBox(mainWindow, {
+                                    type: 'info',
+                                    title: 'Update Data from Excel',
+                                    message: 'Settings page is not ready',
+                                    detail: 'Open Settings, then select Update Data from Excel.'
+                                });
+                            }
+                        } catch (err) {
+                            await dialog.showMessageBox(mainWindow, {
+                                type: 'error',
+                                title: 'Update Data from Excel',
+                                message: 'Could not open the Excel update screen',
+                                detail: err && err.message ? err.message : String(err)
+                            });
+                        }
+                    }
+                },
+                { type: 'separator' },
+                {
                     label: 'Backup Database',
                     accelerator: 'CmdOrCtrl+Shift+B',
                     click: async () => {
@@ -577,12 +623,19 @@ function createWindow() {
 
     // Never allow the window to navigate away from our app pages. Only files
     // inside this application folder are allowed (not arbitrary file:// paths).
-    const appRoot = path.resolve(__dirname) + path.sep;
+    const appRoot = path.resolve(__dirname);
+    const appRootPrefix = appRoot + path.sep;
     mainWindow.webContents.on('will-navigate', (event, url) => {
         try {
             if (url.startsWith('file://')) {
-                const target = path.resolve(decodeURIComponent(new URL(url).pathname));
-                if (target.startsWith(appRoot)) return;
+                // Use fileURLToPath so Windows drive paths (file:///C:/...) resolve
+                // correctly. A plain URL pathname keeps a leading slash and broke
+                // the login → index.html redirect on Windows.
+                const target = path.resolve(fileURLToPath(url));
+                const inside = process.platform === 'win32'
+                    ? target.toLowerCase().startsWith((appRootPrefix).toLowerCase()) || target.toLowerCase() === appRoot.toLowerCase()
+                    : (target.startsWith(appRootPrefix) || target === appRoot);
+                if (inside) return;
             }
         } catch (e) { /* fall through to deny */ }
         event.preventDefault();
