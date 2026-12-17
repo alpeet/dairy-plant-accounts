@@ -2303,47 +2303,99 @@ function postPaymentRegisterRows(db, data, { mode, log }) {
 }
 
 /**
- * BANK RECON sheet → bank_transactions (with party auto-match + ledger posting
- * via the idempotent importBankRows operation).
- * Header at row index 2, data from 3. Cols: 0 Txn Date, [1 AD], 2 Transaction ID,
- * 3 Counterparty, 4 Description, [5 Party ID], 6 Debit, 7 Credit, [8 Amount],
- * 9 Payment Mode, 10 Bank Account, 11 Transaction Type.
+ * Bank sheet → bank_transactions (via the idempotent importBankRows operation).
+ * Header at row index 2, data from 3.
+ *
+ * Two layouts are supported:
+ *   • BANK RECON (old single sheet): cols 10 Bank Account, 11 Transaction Type.
+ *   • BANK GBIME / BANK PRARAMBHA / BANK SUSHIL (three statement sheets):
+ *     cols 10 Classification, 11 Bank Account, 12 Transaction Type. The sheet
+ *     itself owns the account, so `accountName` fixes the account for every
+ *     row on that sheet (the workbook's own Bank Account column carries the
+ *     same value).
+ *
+ * Rows with no date or no amount are template debris, not transactions, and
+ * are skipped (counted in `undated` / `empty`).
  */
-function importBankReconSheet(db, data, { log }) {
+function importBankReconSheet(db, data, { log, accountName } = {}) {
     const bank = require('./operations/bank');
     const rows = [];
     let undated = 0;
+    let empty = 0;
+    const threeSheet = !!accountName;
     for (let i = 3; i < data.length; i++) {
         const r = data[i];
         if (!r) continue;
         const date = toBSDate(r[0]);
         const counterparty = toStr(r[3]);
         const desc = toStr(r[4]);
-        if (!date) { if (counterparty || desc) undated++; continue; }
+        const debit = toNum(r[6]);
+        const credit = toNum(r[7]);
+        if (!date) {
+            if (counterparty || desc || debit || credit || toStr(r[2])) undated++;
+            continue;
+        }
+        if (threeSheet && !(debit > 0) && !(credit > 0)) { empty++; continue; }
         rows.push({
             date,
             reference_no: toStr(r[2]),
             counterparty_name: counterparty,
             description: desc,
-            debit: toNum(r[6]),
-            credit: toNum(r[7]),
+            debit,
+            credit,
             payment_mode: toStr(r[9]) || 'QR/Bank',
-            bank_account: toStr(r[10]) || 'Sushil QR',
-            txn_type: toStr(r[11])
+            bank_account: accountName || toStr(r[10]) || 'Sushil QR',
+            txn_type: threeSheet ? toStr(r[12]) : toStr(r[11])
         });
     }
     const report = bank.importBankRows(db, rows);
     if (undated) report.undated = undated;
+    if (empty) report.empty = empty;
     // Standalone register: the importer posts nothing, stamps nothing and queues
     // nothing for party matching, so it must not report those counts — reading
     // "auto-posted to ledgers" here is what made the next developer believe the
     // cross-posting still existed.
-    log(`  🏦 Bank: ${report.inserted} transactions imported (standalone register — no ledger, payment or party posting)` +
+    log(`  🏦 Bank${accountName ? ' (' + accountName + ')' : ''}: ${report.inserted} transactions imported (standalone register — no ledger, payment or party posting)` +
         (report.transfers ? `, ${report.transfers} cash-to-bank transfers` : '') +
         (report.expenses ? `, ${report.expenses} expense-like rows` : '') +
         (report.skipped_dup ? `, ${report.skipped_dup} duplicates skipped` : '') +
-        (undated ? `, ⚠️ ${undated} undated rows skipped` : ''));
+        (undated ? `, ⚠️ ${undated} undated rows skipped` : '') +
+        (empty ? `, ${empty} amount-less row(s) skipped` : ''));
     return report;
+}
+
+// The workbook's three bank statement sheets and the account each one owns.
+const BANK_ACCOUNT_SHEETS = [
+    { sheet: 'BANK GBIME', account: 'GBIME' },
+    { sheet: 'BANK PRARAMBHA', account: 'PRARAMBHA' },
+    { sheet: 'BANK SUSHIL', account: 'Sushil QR' }
+];
+
+/**
+ * Import every bank statement sheet present in the workbook. Returns a combined
+ * report, or null when none of the three sheets exists (the caller then falls
+ * back to the legacy BANK RECON sheet).
+ */
+function importBankSheets(db, workbook, { log }) {
+    const combined = { inserted: 0, skipped_dup: 0, transfers: 0, expenses: 0, unmatched: 0, undated: 0, empty: 0, sheets: [] };
+    let found = false;
+    for (const def of BANK_ACCOUNT_SHEETS) {
+        const name = workbook.SheetNames.find(n => String(n).trim().toUpperCase() === def.sheet);
+        if (!name) continue;
+        found = true;
+        const data = XLSX.utils.sheet_to_json(workbook.Sheets[name], { header: 1, defval: '' });
+        if (data.length <= 3) { combined.sheets.push({ sheet: name, account: def.account, inserted: 0, skipped_dup: 0 }); continue; }
+        const rep = importBankReconSheet(db, data, { log, accountName: def.account });
+        combined.inserted += rep.inserted || 0;
+        combined.skipped_dup += rep.skipped_dup || 0;
+        combined.transfers += rep.transfers || 0;
+        combined.expenses += rep.expenses || 0;
+        combined.unmatched += rep.unmatched || 0;
+        combined.undated += rep.undated || 0;
+        combined.empty += rep.empty || 0;
+        combined.sheets.push({ sheet: name, account: def.account, inserted: rep.inserted || 0, skipped_dup: rep.skipped_dup || 0 });
+    }
+    return found ? combined : null;
 }
 
 /**
@@ -3397,12 +3449,20 @@ function runExcelImport(db, excelPath, opts = {}) {
         log(`  ⚠️ Milk link repair failed: ${e.message}`);
     }
 
-    // 8. Bank transactions (QR/bank statement rows with auto-match)
-    const bankSheetName = workbook.SheetNames.includes('BANK RECON') ? 'BANK RECON' : null;
-    if (bankSheetName) {
-        const data = XLSX.utils.sheet_to_json(workbook.Sheets[bankSheetName], { header: 1, defval: '' });
-        if (data.length > 4) {
-            results.bank = importBankReconSheet(db, data, { mode, log });
+    // 8. Bank transactions — the workbook's three statement sheets
+    //    (BANK GBIME, BANK PRARAMBHA, BANK SUSHIL), each row posted to the
+    //    account its sheet owns. Older workbooks keep one BANK RECON sheet;
+    //    that layout is still supported when the three sheets are absent.
+    const threeBankReport = importBankSheets(db, workbook, { log });
+    if (threeBankReport) {
+        results.bank = threeBankReport;
+    } else {
+        const bankSheetName = workbook.SheetNames.includes('BANK RECON') ? 'BANK RECON' : null;
+        if (bankSheetName) {
+            const data = XLSX.utils.sheet_to_json(workbook.Sheets[bankSheetName], { header: 1, defval: '' });
+            if (data.length > 4) {
+                results.bank = importBankReconSheet(db, data, { mode, log });
+            }
         }
     }
 
@@ -3591,6 +3651,9 @@ module.exports = {
     importRegisterSheets,
     postPaymentRegisterRows,
     REGISTER_SHEET_NAMES,
+    importBankSheets,
+    importBankReconSheet,
+    BANK_ACCOUNT_SHEETS,
     bsMonthFromRemarks,
     adToBS,
     todayBSDate,

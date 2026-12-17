@@ -1681,9 +1681,9 @@ async function ssExportExcel() {
 async function showDaybookPage() {
     const container = document.getElementById('page-daybook');
     document.getElementById('topActions').innerHTML = '';
-    // Default to the current BS month — a "today" default shows nothing when the
-    // latest transaction is older than today (which is common with Excel-synced data).
-    const preset = getDatePreset('this_month');
+    // Keep ONE stored filter per page: a re-render after "View" must use the
+    // From/To range the user entered, not the default month again.
+    const preset = pageFilterInit('daybook_page', { preset: 'this_month' });
 
     // Enhanced daybook: also carries the money movements that touch no party
     // account (cash deposits → Bank DR · Cash CR, office expenses paid from the
@@ -1752,13 +1752,14 @@ async function showDaybookPage() {
     _finLastData.daybook = data;
 }
 
-function applyDaybookPage() {
-    const from = document.getElementById('dbFrom')?.value || '';
-    const to = document.getElementById('dbTo')?.value || '';
-    window.api.getEnhancedDaybook({ from_date: from, to_date: to }).then(r => {
-        if (r.success) { _finLastData.daybook = r.data; showDaybookPage(); }
-        else showToast(r.error, 'error');
-    });
+async function applyDaybookPage() {
+    const range = normalizeFilterRange(
+        document.getElementById('dbFrom')?.value || '',
+        document.getElementById('dbTo')?.value || ''
+    );
+    if (range.error) { showToast(range.error, 'error'); return; }
+    pageFilterSet('daybook_page', { from: range.from, to: range.to });
+    await showDaybookPage();
 }
 
 async function printDaybookPage() {
@@ -1795,7 +1796,9 @@ async function showCashCollectionPage() {
     document.getElementById('topActions').innerHTML = '';
     // This screen is the default return target for a payment change.
     window._paymentEditReturn = null;
-    const preset = getDatePreset('this_month');
+    // Keep ONE stored filter per page: the chosen range must survive the
+    // re-render after "Generate", so it never falls back to the default month.
+    const preset = pageFilterInit('cash_collection_page', { preset: 'this_month' });
 
     const [collResult, payResult] = await Promise.all([
         window.api.getDailyCashCollection({ from_date: preset.from, to_date: preset.to }),
@@ -1977,23 +1980,14 @@ async function showCashCollectionPage() {
     _finLastData.cashCollection = data;
 }
 
-function applyCashCollectionPage() {
-    const from = document.getElementById('ccFrom')?.value || '';
-    const to = document.getElementById('ccTo')?.value || '';
-    Promise.all([
-        window.api.getDailyCashCollection({ from_date: from, to_date: to }),
-        window.api.getPayments({ from_date: from, to_date: to })
-    ]).then(([collResult, payResult]) => {
-        if (collResult.success) {
-            const data = collResult.data;
-            // Money received/collected only — matches the on-screen list.
-            data.payment_records = (payResult.success ? payResult.data || [] : []).filter(p => p.type === 'receipt');
-            _finLastData.cashCollection = data;
-            showCashCollectionPage();
-        } else {
-            showToast(collResult.error, 'error');
-        }
-    });
+async function applyCashCollectionPage() {
+    const range = normalizeFilterRange(
+        document.getElementById('ccFrom')?.value || '',
+        document.getElementById('ccTo')?.value || ''
+    );
+    if (range.error) { showToast(range.error, 'error'); return; }
+    pageFilterSet('cash_collection_page', { from: range.from, to: range.to });
+    await showCashCollectionPage();
 }
 
 // ============================================================

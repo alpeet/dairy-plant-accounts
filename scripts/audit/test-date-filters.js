@@ -126,12 +126,17 @@ async function main() {
 
     // ── 3. Party statement: default covers the whole book ────────────────
     {
-        const named = (n) => db.prepare('SELECT id, name FROM parties WHERE UPPER(name) LIKE ?').get(`%${n}%`);
-        const dipak = named('DIPAK');
-        const saraswati = named('SARASWATI');
+        // Pick parties that actually carry payment ledger rows — hardcoded
+        // names made this check depend on one person having a collection.
+        const sampleParties = db.prepare(`
+            SELECT p.id, p.name, COUNT(*) AS n
+              FROM ledger_entries le JOIN parties p ON p.id = le.party_id
+             WHERE le.reference_type IN ('payment_received','payment_made')
+             GROUP BY p.id, p.name ORDER BY n DESC LIMIT 2
+        `).all();
 
-        for (const [party, label] of [[dipak, 'DIPAK'], [saraswati, 'SARASWATI']]) {
-            if (!party) { ok(false, `statement: ${label} exists`); continue; }
+        for (const party of sampleParties) {
+            const label = party.name;
             const ledger = db.prepare(
                 "SELECT COUNT(*) AS n FROM ledger_entries WHERE party_id = ? AND reference_type IN ('payment_received','payment_made')"
             ).get(party.id).n;
@@ -159,6 +164,7 @@ async function main() {
                 `statement: ${party.name} full range matches the default`,
                 `${wide.entries.length} vs ${st.entries.length}`);
         }
+        ok(sampleParties.length > 0, 'statement: at least one party has payment rows to check');
     }
 
     // ── 4. Party-wide audit: every party keeps its own collections ───────
@@ -248,7 +254,7 @@ async function main() {
                 readyState: 'complete',
                 addEventListener() {},
                 getElementById() { return { appendChild() {}, innerHTML: '', style: {} }; },
-                createElement() { return { className: '', innerHTML: '', style: {}, appendChild() {}, remove() {} }; },
+                createElement() { return { className: '', innerHTML: '', style: {}, dataset: {}, querySelector() { return { textContent: '' }; }, appendChild() {}, remove() {} }; },
                 querySelectorAll() { return []; }
             }
         };
@@ -296,6 +302,15 @@ async function main() {
         const formInput = mkInput(false);
         sandbox.initBSDateInput(formInput);
         ok(!!formInput.value, 'renderer: a form date still defaults to today', formInput.value);
+
+        // Screens whose Generate button used to re-render with the default month
+        // must read the stored filter and write the chosen range (Payment
+        // Collection and Daybook).
+        const fr = fs.readFileSync(path.join(ROOT, 'renderer', 'js', 'financial_reports.js'), 'utf8');
+        ok(/pageFilterInit\('cash_collection_page'/.test(fr) && /pageFilterSet\('cash_collection_page'/.test(fr),
+            'renderer: Payment Collection keeps the chosen range across Generate');
+        ok(/pageFilterInit\('daybook_page'/.test(fr) && /pageFilterSet\('daybook_page'/.test(fr),
+            'renderer: Daybook keeps the chosen range across View');
     }
 }
 

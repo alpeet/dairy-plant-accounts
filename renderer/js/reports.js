@@ -67,14 +67,17 @@ async function renderReports() {
 // ============================================================
 // Sales Report (Enhanced)
 // ============================================================
-async function showSalesReport(fromDate = '', toDate = '', partyId = '', paymentMode = '', status = '') {
+async function showSalesReport(fromDate, toDate, partyId = '', paymentMode = '', status = '') {
     const container = document.getElementById('reportContent');
 
-    if (!fromDate) {
+    // Default only when no range was passed at all. An explicit empty range
+    // (the user cleared From/To) means "all dates", not "reset to this month".
+    if (fromDate === undefined && toDate === undefined) {
         const preset = getDatePreset('this_month');
         fromDate = preset.from;
         toDate = preset.to;
     }
+    fromDate = fromDate || ''; toDate = toDate || '';
 
     const [reportResult, partiesResult] = await Promise.all([
         window.api.getSalesReport({ from_date: fromDate, to_date: toDate, party_id: partyId || undefined, payment_mode: paymentMode || undefined, status: status || undefined }),
@@ -161,14 +164,15 @@ function applySalesReport() {
 // ============================================================
 // Purchases Report (Enhanced)
 // ============================================================
-async function showPurchasesReport(fromDate = '', toDate = '', partyId = '', paymentMode = '', status = '') {
+async function showPurchasesReport(fromDate, toDate, partyId = '', paymentMode = '', status = '') {
     const container = document.getElementById('reportContent');
 
-    if (!fromDate) {
+    if (fromDate === undefined && toDate === undefined) {
         const preset = getDatePreset('this_month');
         fromDate = preset.from;
         toDate = preset.to;
     }
+    fromDate = fromDate || ''; toDate = toDate || '';
 
     const [reportResult, partiesResult] = await Promise.all([
         window.api.getPurchasesReport({ from_date: fromDate, to_date: toDate, party_id: partyId || undefined, payment_mode: paymentMode || undefined, status: status || undefined }),
@@ -252,13 +256,16 @@ function applyPurchasesReport() {
 // ============================================================
 // Day Book (Date Range)
 // ============================================================
-async function showDayBook(fromDate = '', toDate = '') {
+async function showDayBook(fromDate, toDate) {
     const container = document.getElementById('reportContent');
     // Default to the current BS month — a "today" default shows nothing when the
     // latest transaction is older than today (common with Excel-synced data).
     const preset = getDatePreset('this_month');
-    if (!fromDate) fromDate = preset.from;
-    if (!toDate) toDate = preset.to;
+    if (fromDate === undefined && toDate === undefined) {
+        fromDate = preset.from;
+        toDate = preset.to;
+    }
+    fromDate = fromDate || ''; toDate = toDate || '';
 
     const result = await window.api.getDayBook({ from_date: fromDate, to_date: toDate });
     const data = result.success ? result.data : { entries: [], totalDebit: 0, totalCredit: 0, net: 0, count: 0 };
@@ -276,7 +283,7 @@ async function showDayBook(fromDate = '', toDate = '') {
             <div class="form-group"><label>To</label><input type="date" class="form-control" id="dbTo" value="${toDate}"></div>
             <div class="form-group"><label>&nbsp;</label><button class="btn btn-primary btn-sm" onclick="applyDayBook()">View</button></div>
             <div class="form-group"><label>&nbsp;</label>
-                <button class="btn btn-secondary btn-sm" onclick="document.getElementById('dbFrom').value='';document.getElementById('dbTo').value='${preset.to}';applyDayBook()">Today</button>
+                <button class="btn btn-secondary btn-sm" onclick="const p=getDatePreset('today');document.getElementById('dbFrom').value=p.from;document.getElementById('dbTo').value=p.to;applyDayBook()">Today</button>
                 <button class="btn btn-secondary btn-sm" onclick="const p=getDatePreset('this_month');document.getElementById('dbFrom').value=p.from;document.getElementById('dbTo').value=p.to;applyDayBook()">This Month</button>
             </div>
             ${reportLangPicker('Language / भाषा')}
@@ -331,9 +338,10 @@ function applyDayBook() {
 // ============================================================
 // Sales Register
 // ============================================================
-async function showSalesRegister(fromDate = '', toDate = '', partyId = '', status = '') {
+async function showSalesRegister(fromDate, toDate, partyId = '', status = '') {
     const container = document.getElementById('reportContent');
-    if (!fromDate) { const p = getDatePreset('this_month'); fromDate = p.from; toDate = p.to; }
+    if (fromDate === undefined && toDate === undefined) { const p = getDatePreset('this_month'); fromDate = p.from; toDate = p.to; }
+    fromDate = fromDate || ''; toDate = toDate || '';
 
     const [result, partiesResult] = await Promise.all([
         window.api.getSalesRegister({ from_date: fromDate, to_date: toDate, party_id: partyId || undefined, status: status || undefined }),
@@ -400,9 +408,10 @@ function applySalesRegister() {
 // ============================================================
 // Purchase Register
 // ============================================================
-async function showPurchaseRegister(fromDate = '', toDate = '', partyId = '', status = '') {
+async function showPurchaseRegister(fromDate, toDate, partyId = '', status = '') {
     const container = document.getElementById('reportContent');
-    if (!fromDate) { const p = getDatePreset('this_month'); fromDate = p.from; toDate = p.to; }
+    if (fromDate === undefined && toDate === undefined) { const p = getDatePreset('this_month'); fromDate = p.from; toDate = p.to; }
+    fromDate = fromDate || ''; toDate = toDate || '';
 
     const [result, partiesResult] = await Promise.all([
         window.api.getPurchaseRegister({ from_date: fromDate, to_date: toDate, party_id: partyId || undefined, status: status || undefined }),
@@ -1218,14 +1227,15 @@ async function exportPurchaseRegisterPDF() { await printPurchaseRegister(); }
 // ============================================================
 // Farmer Statement (with FAT/SNF averages)
 // ============================================================
-async function showFarmerStatement(fromDate = '', toDate = '', partyId = '') {
+async function showFarmerStatement(fromDate, toDate, partyId = '') {
     const container = document.getElementById('reportContent');
 
-    if (!fromDate) {
+    if (fromDate === undefined && toDate === undefined) {
         const preset = getDatePreset('this_month');
         fromDate = preset.from;
         toDate = preset.to;
     }
+    fromDate = fromDate || ''; toDate = toDate || '';
 
     // Get farmers and data in parallel
     const [farmersResult, dataResult] = await Promise.all([

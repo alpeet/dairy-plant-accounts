@@ -496,8 +496,32 @@ function importBankRows(db, rows) {
     // silently dropped every row after the first — that is why nothing after
     // 2083 Ashoj 12 ever appeared.
     const existingRows = db.prepare(
-        'SELECT id, reference_no, txn_uid, date, counterparty_name, description, debit, credit, bank_account, payment_mode, txn_type FROM bank_transactions'
+        'SELECT id, reference_no, txn_uid, date, counterparty_name, description, debit, credit, bank_account, payment_mode, txn_type, account_id FROM bank_transactions'
     ).all();
+    // Bank transactions are unique per account + date + direction + amount.
+    // Counterparty spelling and the repeated Transaction ID change between
+    // workbook copies, so a text-based key alone re-inserts rows that are
+    // already on file. Each existing row is consumed once (occurrence-aware):
+    // a genuinely new second identical transaction is still added, while a
+    // re-import of the same sheet adds nothing.
+    const accountNames = new Map(
+        db.prepare('SELECT id, bank_name FROM bank_accounts').all().map(a => [a.id, a.bank_name])
+    );
+    const normTxt = (v) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().toLowerCase();
+    const dirAmt = (r) => ((Number(r.credit) || 0) > 0 ? 'C' : 'D') + '|' + Math.abs(Number((Number(r.credit) || 0) > 0 ? r.credit : r.debit) || 0).toFixed(2);
+    const bucketKey = (date, r, acct) => `${date || ''}|${dirAmt(r)}|${normTxt(acct)}`;
+    const dbBuckets = new Map();
+    for (const row of existingRows) {
+        const acct = accountNames.get(row.account_id) || row.bank_account || row.txn_type || '';
+        const k = bucketKey(row.date, row, acct);
+        if (!dbBuckets.has(k)) dbBuckets.set(k, []);
+        dbBuckets.get(k).push({
+            id: row.id,
+            ref: String(row.reference_no || '').trim(),
+            cp: normTxt(row.counterparty_name),
+            desc: normTxt(row.description)
+        });
+    }
     const takenUids = new Set(existingRows.map(r => r.txn_uid).filter(Boolean));
     // Transaction identity without the descriptive columns. The bank ACCOUNT and
     // payment mode are edited between workbook copies (v76 moved 30 statement
@@ -562,6 +586,19 @@ function importBankRows(db, rows) {
             fileTxnOcc.set(key, keyOcc + 1);
             if (!refIsUnique && (dbTxn.get(key) || 0) > keyOcc) { report.skipped_dup++; continue; }
             if (takenUids.has(uid)) { report.skipped_dup++; continue; }
+            // Same account + date + direction + amount: match the row already on
+            // file (prefer the same reference, then the same text, otherwise the
+            // remaining row in that bucket). One existing row is consumed, so
+            // true duplicates inside the workbook still import by occurrence.
+            const bucket = dbBuckets.get(bucketKey(r.date, r, r.bank_account || ''));
+            if (bucket && bucket.length) {
+                let bi = ref ? bucket.findIndex(x => x.ref === ref) : -1;
+                if (bi < 0) bi = bucket.findIndex(x => x.cp === normTxt(r.counterparty_name) && x.desc === normTxt(r.description));
+                if (bi < 0) bi = 0;
+                bucket.splice(bi, 1);
+                report.skipped_dup++;
+                continue;
+            }
 
             const isCredit = (r.credit || 0) > 0;
             const debit = isCredit ? 0 : (r.debit || 0);
