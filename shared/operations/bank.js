@@ -123,6 +123,7 @@ function ensureBankTable(db) {
     // customer receipt / supplier payment). A deposit of cash sales must never
     // be treated as a sale, income, receivable or customer payment again.
     try { db.exec("ALTER TABLE bank_transactions ADD COLUMN accounting_class TEXT DEFAULT ''"); } catch (e) { /* ok */ }
+    try { db.exec("ALTER TABLE bank_transactions ADD COLUMN verification_status TEXT NOT NULL DEFAULT 'unverified'"); } catch (e) { /* ok */ }
     // Stable idempotency key (Migration 27): ref:<reference> or imp:<hash>#<n>.
     try { db.exec("ALTER TABLE bank_transactions ADD COLUMN txn_uid TEXT DEFAULT NULL"); } catch (e) { /* ok */ }
     try { _migrateTxnUid(db); } catch (e) { console.log('txn_uid migration error (non-fatal):', e.message); }
@@ -484,9 +485,24 @@ function setBankAccountingClass(db, id, accounting_class, userId = null) {
  * @param {Array} rows - [{ date, reference_no, counterparty_name, description, debit, credit, payment_mode, bank_account, txn_type }]
  * @returns {object} report { read, inserted, skipped_dup, auto_posted, already_in_ledger, review_queue, unmatched }
  */
+// Workbook Classification (human label) → the app's stored accounting_class.
+// Unlisted labels fall back to the direction/wording classifier.
+function _bankClassFromSheet(row) {
+    const raw = String(row.classification || '').trim().toLowerCase();
+    const map = {
+        'transfer between own accounts': 'cash_to_bank_transfer',
+        'supplier payment': 'supplier_payment',
+        'customer collection': 'customer_receipt',
+        'expenses': 'expense',
+        'expense': 'expense',
+        'bank charge': 'expense'
+    };
+    return map[raw] || accounting.classifyBankRow(row) || 'unclassified';
+}
+
 function importBankRows(db, rows) {
     ensureBankTable(db);
-    const report = { read: 0, inserted: 0, skipped_dup: 0, auto_posted: 0, already_in_ledger: 0, review_queue: 0, unmatched: 0, transfers: 0, expenses: 0, errors: [] };
+    const report = { read: 0, inserted: 0, updated: 0, skipped_dup: 0, auto_posted: 0, already_in_ledger: 0, review_queue: 0, unmatched: 0, transfers: 0, expenses: 0, errors: [] };
 
     // Existing rows, indexed by uid and by content identity. A reference number
     // is NOT a unique key: the workbook's Transaction ID column repeats one
@@ -496,7 +512,7 @@ function importBankRows(db, rows) {
     // silently dropped every row after the first — that is why nothing after
     // 2083 Ashoj 12 ever appeared.
     const existingRows = db.prepare(
-        'SELECT id, reference_no, txn_uid, date, counterparty_name, description, debit, credit, bank_account, payment_mode, txn_type, account_id FROM bank_transactions'
+        'SELECT id, reference_no, txn_uid, date, counterparty_name, description, debit, credit, bank_account, payment_mode, txn_type, accounting_class, remarks, verification_status, account_id FROM bank_transactions'
     ).all();
     // Bank transactions are unique per account + date + direction + amount.
     // Counterparty spelling and the repeated Transaction ID change between
@@ -519,7 +535,16 @@ function importBankRows(db, rows) {
             id: row.id,
             ref: String(row.reference_no || '').trim(),
             cp: normTxt(row.counterparty_name),
-            desc: normTxt(row.description)
+            desc: normTxt(row.description),
+            reference_no: row.reference_no || '',
+            counterparty_name: row.counterparty_name || '',
+            description: row.description || '',
+            payment_mode: row.payment_mode || '',
+            bank_account: row.bank_account || '',
+            txn_type: row.txn_type || '',
+            accounting_class: row.accounting_class || '',
+            remarks: row.remarks || '',
+            verification_status: row.verification_status || ''
         });
     }
     const takenUids = new Set(existingRows.map(r => r.txn_uid).filter(Boolean));
@@ -558,8 +583,16 @@ function importBankRows(db, rows) {
     const insert = db.prepare(`
         INSERT INTO bank_transactions
             (date, reference_no, counterparty_name, description, debit, credit, amount,
-             payment_mode, bank_account, txn_type, party_id, match_status, accounting_class, txn_uid)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             payment_mode, bank_account, txn_type, party_id, match_status, accounting_class, txn_uid,
+             remarks, verification_status)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    const updateMatched = db.prepare(`
+        UPDATE bank_transactions SET
+            reference_no = ?, counterparty_name = ?, description = ?, payment_mode = ?,
+            bank_account = ?, txn_type = ?, accounting_class = ?, remarks = ?, verification_status = ?,
+            updated_at = datetime('now','localtime')
+        WHERE id = ?
     `);
 
     const doImport = db.transaction(() => {
@@ -577,15 +610,17 @@ function importBankRows(db, rows) {
             // reused (same ref, different transaction) gets a content suffix, so
             // every genuinely distinct row is imported exactly once.
             const refIsUnique = !!ref && fileRefCount.get(ref) === 1;
-            const uid = refIsUnique ? `ref:${ref}` : `imp:${hash}#${occ}`;
-            // A reused reference also needs its own content check: the same
-            // transaction can already be stored under `ref:<no>` from an earlier
-            // workbook copy whose bank-account column has since been edited.
-            const key = txnKey(r);
-            const keyOcc = fileTxnOcc.get(key) || 0;
-            fileTxnOcc.set(key, keyOcc + 1);
-            if (!refIsUnique && (dbTxn.get(key) || 0) > keyOcc) { report.skipped_dup++; continue; }
-            if (takenUids.has(uid)) { report.skipped_dup++; continue; }
+            let uid = refIsUnique ? `ref:${ref}` : `imp:${hash}#${occ}`;
+            const isCredit = (r.credit || 0) > 0;
+            const debit = isCredit ? 0 : (r.debit || 0);
+            const credit = isCredit ? (r.credit || 0) : 0;
+            const amount = isCredit ? credit : debit;
+
+            // Classify BEFORE matching: a cash deposit into the bank (or an
+            // expense paid from it) carries no customer/supplier relationship,
+            // so it is never auto-matched to a party by name.
+            const cls = r.classification ? _bankClassFromSheet(r) : accounting.classifyBankRow(r);
+
             // Same account + date + direction + amount: match the row already on
             // file (prefer the same reference, then the same text, otherwise the
             // remaining row in that bucket). One existing row is consumed, so
@@ -595,24 +630,60 @@ function importBankRows(db, rows) {
                 let bi = ref ? bucket.findIndex(x => x.ref === ref) : -1;
                 if (bi < 0) bi = bucket.findIndex(x => x.cp === normTxt(r.counterparty_name) && x.desc === normTxt(r.description));
                 if (bi < 0) bi = 0;
-                bucket.splice(bi, 1);
+                const old = bucket.splice(bi, 1)[0];
+                // A three-sheet workbook row is the actual record: bring the
+                // matched app row to the sheet's text/classification (never
+                // its date or amount, which are the match key).
+                if (r.actual) {
+                    const next = {
+                        reference_no: ref,
+                        counterparty_name: r.counterparty_name || '',
+                        description: r.description || '',
+                        payment_mode: r.payment_mode || 'QR/Bank',
+                        bank_account: r.bank_account || '',
+                        txn_type: r.txn_type || '',
+                        accounting_class: cls,
+                        remarks: r.remarks || '',
+                        verification_status: r.verification_status || 'unverified'
+                    };
+                    const changed = Object.keys(next).some(k =>
+                        String(old[k] == null ? '' : old[k]).trim() !== String(next[k] == null ? '' : next[k]).trim());
+                    if (changed) {
+                        updateMatched.run(next.reference_no, next.counterparty_name, next.description,
+                            next.payment_mode, next.bank_account, next.txn_type, next.accounting_class,
+                            next.remarks, next.verification_status, old.id);
+                        report.updated++;
+                    } else {
+                        report.skipped_dup++;
+                    }
+                    continue;
+                }
                 report.skipped_dup++;
                 continue;
             }
 
-            const isCredit = (r.credit || 0) > 0;
-            const debit = isCredit ? 0 : (r.debit || 0);
-            const credit = isCredit ? (r.credit || 0) : 0;
-            const amount = isCredit ? credit : debit;
+            // A reused reference also needs its own content check: the same
+            // transaction can already be stored under `ref:<no>` from an earlier
+            // workbook copy whose bank-account column has since been edited.
+            const key = txnKey(r);
+            const keyOcc = fileTxnOcc.get(key) || 0;
+            fileTxnOcc.set(key, keyOcc + 1);
+            if (!r.actual) {
+                if (!refIsUnique && (dbTxn.get(key) || 0) > keyOcc) { report.skipped_dup++; continue; }
+                if (takenUids.has(uid)) { report.skipped_dup++; continue; }
+            } else if (takenUids.has(uid)) {
+                // Actual sheet row not in the file's match buckets: keep it and
+                // give it a free uid instead of dropping it on a ref clash.
+                let n = 0;
+                while (takenUids.has(`imp:${hash}#${n}`)) n++;
+                uid = `imp:${hash}#${n}`;
+            }
 
-            // Classify BEFORE matching: a cash deposit into the bank (or an
-            // expense paid from it) carries no customer/supplier relationship,
-            // so it is never auto-matched to a party by name.
-            const cls = accounting.classifyBankRow(r);
-                    const status = 'none';
+            const status = 'none';
             const res = insert.run(r.date, ref, r.counterparty_name || '', r.description || '',
                 debit, credit, amount, r.payment_mode || 'QR/Bank', r.bank_account || '',
-                r.txn_type || '', null, status, cls, uid);
+                r.txn_type || '', null, status, cls, uid,
+                r.remarks || '', r.verification_status || 'unverified');
             const newId = Number(res.lastInsertRowid);
             takenUids.add(uid);
             if (refIsUnique) refUidTxn.set(`ref:${ref}`, key);

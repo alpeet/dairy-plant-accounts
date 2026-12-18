@@ -2336,7 +2336,7 @@ function importBankReconSheet(db, data, { log, accountName } = {}) {
             continue;
         }
         if (threeSheet && !(debit > 0) && !(credit > 0)) { empty++; continue; }
-        rows.push({
+        const row = {
             date,
             reference_no: toStr(r[2]),
             counterparty_name: counterparty,
@@ -2346,7 +2346,15 @@ function importBankReconSheet(db, data, { log, accountName } = {}) {
             payment_mode: toStr(r[9]) || 'QR/Bank',
             bank_account: accountName || toStr(r[10]) || 'Sushil QR',
             txn_type: threeSheet ? toStr(r[12]) : toStr(r[11])
-        });
+        };
+        if (threeSheet) {
+            // Actual sheet columns: Classification, Verification Status, Remarks.
+            row.classification = toStr(r[10]);
+            row.verification_status = toStr(r[13]) || 'unverified';
+            row.remarks = toStr(r[15]);
+            row.actual = true;
+        }
+        rows.push(row);
     }
     const report = bank.importBankRows(db, rows);
     if (undated) report.undated = undated;
@@ -2358,6 +2366,7 @@ function importBankReconSheet(db, data, { log, accountName } = {}) {
     log(`  🏦 Bank${accountName ? ' (' + accountName + ')' : ''}: ${report.inserted} transactions imported (standalone register — no ledger, payment or party posting)` +
         (report.transfers ? `, ${report.transfers} cash-to-bank transfers` : '') +
         (report.expenses ? `, ${report.expenses} expense-like rows` : '') +
+        (report.updated ? `, ${report.updated} matched row(s) updated to the sheet` : '') +
         (report.skipped_dup ? `, ${report.skipped_dup} duplicates skipped` : '') +
         (undated ? `, ⚠️ ${undated} undated rows skipped` : '') +
         (empty ? `, ${empty} amount-less row(s) skipped` : ''));
@@ -2377,23 +2386,24 @@ const BANK_ACCOUNT_SHEETS = [
  * back to the legacy BANK RECON sheet).
  */
 function importBankSheets(db, workbook, { log }) {
-    const combined = { inserted: 0, skipped_dup: 0, transfers: 0, expenses: 0, unmatched: 0, undated: 0, empty: 0, sheets: [] };
+    const combined = { inserted: 0, updated: 0, skipped_dup: 0, transfers: 0, expenses: 0, unmatched: 0, undated: 0, empty: 0, sheets: [] };
     let found = false;
     for (const def of BANK_ACCOUNT_SHEETS) {
         const name = workbook.SheetNames.find(n => String(n).trim().toUpperCase() === def.sheet);
         if (!name) continue;
         found = true;
         const data = XLSX.utils.sheet_to_json(workbook.Sheets[name], { header: 1, defval: '' });
-        if (data.length <= 3) { combined.sheets.push({ sheet: name, account: def.account, inserted: 0, skipped_dup: 0 }); continue; }
+        if (data.length <= 3) { combined.sheets.push({ sheet: name, account: def.account, inserted: 0, updated: 0, skipped_dup: 0 }); continue; }
         const rep = importBankReconSheet(db, data, { log, accountName: def.account });
         combined.inserted += rep.inserted || 0;
+        combined.updated += rep.updated || 0;
         combined.skipped_dup += rep.skipped_dup || 0;
         combined.transfers += rep.transfers || 0;
         combined.expenses += rep.expenses || 0;
         combined.unmatched += rep.unmatched || 0;
         combined.undated += rep.undated || 0;
         combined.empty += rep.empty || 0;
-        combined.sheets.push({ sheet: name, account: def.account, inserted: rep.inserted || 0, skipped_dup: rep.skipped_dup || 0 });
+        combined.sheets.push({ sheet: name, account: def.account, inserted: rep.inserted || 0, updated: rep.updated || 0, skipped_dup: rep.skipped_dup || 0 });
     }
     return found ? combined : null;
 }
