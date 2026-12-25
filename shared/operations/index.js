@@ -35,8 +35,18 @@ const {
 } = require('./stock');
 
 const {
-    listSales, getSale, saveSale, deleteSale
+    listSales, getSale, saveSale, deleteSale, cancelSale
 } = require('./sales');
+const documents = require('./documents');
+const taxInvoice = require('./tax_invoice');
+const taxSettings = require('./tax_and_statutory_settings');
+const creditNotes = require('./credit_notes');
+const generalLedger = require('./general_ledger');
+const tds = require('./tds');
+const fixedAssets = require('./fixed_assets');
+const attachments = require('./attachments');
+const cbms = require('./cbms');
+const statutorySchema = require('./statutory_schema');
 
 const {
     listPurchases, getPurchase, savePurchase, deletePurchase
@@ -53,7 +63,7 @@ const {
 } = require('./farmer');
 
 const {
-    savePayment, listPayments, deletePayment, updatePayment,
+    savePayment, listPayments, deletePayment, cancelPayment, updatePayment,
     postPaymentLedger, normalizeTransactionType,
     ensureAdvanceAllocations, applyAdvanceToPurchase, listAdvanceAllocations
 } = require('./payments');
@@ -226,7 +236,85 @@ module.exports = {
     getCurrentStock, getStockMovements, adjustStock,
 
     // Sales
-    listSales, getSale, saveSale, deleteSale,
+    listSales, getSale, saveSale, deleteSale, cancelSale,
+
+    // Statutory document control: numbering, cancellation, print log, register
+    DOC_TYPES: documents.DOC_TYPES,
+    CANCELLATION_REASONS: documents.CANCELLATION_REASONS,
+    takeDocumentNo: documents.takeDocumentNo,
+    peekDocumentNo: documents.peekDocumentNo,
+    validateCancellationReason: documents.validateCancellationReason,
+    recordCancellation: documents.recordCancellation,
+    listCancellations: documents.listCancellations,
+    logDocumentPrint: documents.logDocumentPrint,
+    getPrintHistory: documents.getPrintHistory,
+    getPrintCount: documents.getPrintCount,
+    getSequenceRegister: documents.getSequenceRegister,
+    getBillingControlDashboard: documents.getBillingControlDashboard,
+    fiscalYearLabel: documents.fiscalYearLabel,
+
+    // ── Statutory compliance modules ──
+    // VAT tax invoice + product tax categories
+    getTaxInvoice: taxInvoice.getTaxInvoice,
+    computeVat: taxInvoice.computeVat,
+    amountInWords: taxInvoice.amountInWords,
+    getStatutorySettings: taxSettings.getStatutorySettings,
+    saveStatutorySettings: taxSettings.saveStatutorySettings,
+    TAX_CATEGORIES: taxSettings.TAX_CATEGORIES,
+    productVatRate: taxSettings.productVatRate,
+
+    // Credit / debit notes (sales & purchase returns)
+    ensureCreditNoteTables: creditNotes.ensureCreditNoteTables,
+    listCreditNotes: creditNotes.listCreditNotes,
+    getCreditNote: creditNotes.getCreditNote,
+    saveCreditNote: creditNotes.saveCreditNote,
+    cancelCreditNote: creditNotes.cancelCreditNote,
+
+    // General ledger — derived double-entry journal, TB, BS, cash flow
+    GL_ACCOUNTS: generalLedger.ACCOUNTS,
+    buildJournal: generalLedger.buildJournal,
+    getJournal: generalLedger.getJournal,
+    getTrialBalance: generalLedger.getTrialBalance,
+    getBalanceSheet: generalLedger.getBalanceSheet,
+    getCashFlowStatement: generalLedger.getCashFlowStatement,
+    getCashFlow: generalLedger.getCashFlowStatement,
+
+    // TDS
+    TDS_SECTIONS: tds.TDS_SECTIONS,
+    ensureTdsTables: tds.ensureTdsTables,
+    listTds: tds.listTds,
+    recordTds: tds.recordTds,
+    deleteTds: tds.deleteTds,
+    getTdsReport: tds.getTdsReport,
+
+    // Fixed assets
+    FIXED_ASSET_CATEGORIES: fixedAssets.CATEGORIES,
+    ensureFixedAssetTables: fixedAssets.ensureFixedAssetTables,
+    listFixedAssets: fixedAssets.listFixedAssets,
+    getFixedAsset: fixedAssets.getFixedAsset,
+    saveFixedAsset: fixedAssets.saveFixedAsset,
+    disposeFixedAsset: fixedAssets.disposeFixedAsset,
+    getFixedAssetReport: fixedAssets.getFixedAssetReport,
+    getDepreciationSchedule: fixedAssets.getDepreciationSchedule,
+
+    // Attachments
+    ensureAttachmentTables: attachments.ensureAttachmentTables,
+    listAttachments: attachments.listAttachments,
+    getAttachment: attachments.getAttachment,
+    saveAttachment: attachments.saveAttachment,
+    readAttachment: attachments.readAttachment,
+    deleteAttachment: attachments.deleteAttachment,
+
+    // CBMS
+    ensureCbmsTables: cbms.ensureCbmsTables,
+    buildCbmsPayload: cbms.buildCbmsPayload,
+    queueCbmsInvoice: cbms.queueCbmsInvoice,
+    listCbmsSubmissions: cbms.listCbmsSubmissions,
+    updateCbmsStatus: cbms.updateCbmsStatus,
+    submitCbmsInvoice: cbms.submitCbmsInvoice,
+    exportCbmsBatch: cbms.exportCbmsBatch,
+
+    ensureStatutorySchema: statutorySchema.ensureStatutorySchema,
 
     // Purchases
     listPurchases, getPurchase, savePurchase, deletePurchase,
@@ -240,7 +328,7 @@ module.exports = {
     getFarmerOutstanding, bulkPayFarmers,
 
     // Payments
-    savePayment, listPayments, deletePayment, updatePayment,
+    savePayment, listPayments, deletePayment, cancelPayment, updatePayment,
     postPaymentLedger, normalizeTransactionType,
     ensureAdvanceAllocations, applyAdvanceToPurchase, listAdvanceAllocations,
 
@@ -257,6 +345,9 @@ module.exports = {
     // Backup
     backupDatabase,
     backupDatabaseToPath,
+    backupDatabaseEncrypted: require('./backup').backupDatabaseEncrypted,
+    decryptBackupFile: require('./backup').decryptBackupFile,
+    isEncryptedBackup: require('./backup').isEncryptedBackup,
     restoreDatabase,
     restoreDatabaseFromPath,
     listBackups,

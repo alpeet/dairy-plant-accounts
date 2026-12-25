@@ -678,3 +678,72 @@ if (typeof document !== 'undefined') {
 
 // Test hook (sandboxed unit tests) — never used by the app UI.
 if (typeof window !== 'undefined') window._normalizeFilterDateInput = normalizeFilterDateInput;
+
+// ============================================================
+// Controlled Cancellation Reason dialog
+// ============================================================
+// Issued invoices and receipts are never deleted. The user must pick a reason
+// and give remarks before the backend will cancel the document.
+const CANCEL_REASON_OPTIONS = [
+    ['customer_cancelled', 'Customer cancelled order before completion'],
+    ['incorrect_customer', 'Incorrect customer details'],
+    ['incorrect_quantity_rate', 'Incorrect quantity or rate'],
+    ['duplicate_invoice', 'Duplicate invoice creation'],
+    ['wrong_product', 'Wrong product entered'],
+    ['printing_error', 'Printing or technical error'],
+    ['payment_not_completed', 'Payment or transaction not completed'],
+    ['other', 'Other documented reason']
+];
+
+function askCancellationReason(title, message) {
+    return new Promise((resolve) => {
+        window._cancelReasonResolve = resolve;
+        showModal(`
+            <div class="modal-header">
+                <h2>${escapeHtml(title || 'Cancel document')}</h2>
+                <button class="close-btn" onclick="closeCancelReasonDialog()">&times;</button>
+            </div>
+            <div class="modal-body">
+                <p style="font-size:13px;color:var(--text-light)">${escapeHtml(message || 'The document and its number stay in the register as Cancelled.')}</p>
+                <div class="form-group">
+                    <label>Reason *</label>
+                    <select class="form-control" id="genericCancelReasonCode">
+                        ${CANCEL_REASON_OPTIONS.map(([code, label]) => `<option value="${code}">${escapeHtml(label)}</option>`).join('')}
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label>Remarks *</label>
+                    <textarea class="form-control" id="genericCancelReasonText" placeholder="Explain the cancellation"></textarea>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-secondary" onclick="closeCancelReasonDialog()">Close</button>
+                <button class="btn btn-danger" onclick="confirmCancelReasonDialog()">Cancel Document</button>
+            </div>
+        `);
+    });
+}
+
+function closeCancelReasonDialog() {
+    if (window._cancelReasonResolve) { window._cancelReasonResolve(null); window._cancelReasonResolve = null; }
+    closeModal();
+}
+
+function confirmCancelReasonDialog() {
+    const reason_code = document.getElementById('genericCancelReasonCode')?.value || '';
+    const reason_text = document.getElementById('genericCancelReasonText')?.value || '';
+    if (reason_code === 'other' && reason_text.trim().length < 3) {
+        showToast('Explain the cancellation reason', 'error');
+        return;
+    }
+    const resolve = window._cancelReasonResolve;
+    window._cancelReasonResolve = null;
+    closeModal();
+    if (resolve) resolve({ reason_code, reason_text });
+}
+
+if (typeof window !== 'undefined') {
+    window.askCancellationReason = askCancellationReason;
+    window.closeCancelReasonDialog = closeCancelReasonDialog;
+    window.confirmCancelReasonDialog = confirmCancelReasonDialog;
+}

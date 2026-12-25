@@ -520,17 +520,17 @@ async function deleteAdvance(id) {
         showToast('This advance is already applied to a bill and cannot be deleted', 'error');
         return;
     }
-    const ok = await confirmAction(
-        `Delete this advance of ${formatCurrency(a ? a.amount : 0)}${a && a.party_name ? ' to ' + a.party_name : ''}?`,
-        'The cash/bank payment and its party-ledger line are removed. This cannot be undone.'
+    const reason = await askCancellationReason(
+        `Cancel this advance of ${formatCurrency(a ? a.amount : 0)}${a && a.party_name ? ' to ' + a.party_name : ''}?`,
+        'The advance voucher and its number stay in the register as Cancelled. The cash/bank ledger line is reversed.'
     );
-    if (!ok) return;
-    const result = await window.api.deletePayment(id);
+    if (!reason) return;
+    const result = await window.api.cancelPayment({ id, ...reason });
     if (result.success) {
-        showToast('Advance deleted', 'success');
+        showToast('Advance cancelled', 'success');
         await advancesLoad();
     } else {
-        showToast(result.error || 'Could not delete the advance', 'error');
+        showToast(result.error || 'Could not cancel the advance', 'error');
     }
 }
 

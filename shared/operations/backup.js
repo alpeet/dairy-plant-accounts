@@ -354,9 +354,110 @@ function formatFileSize(bytes) {
     return (bytes / (1024 * 1024)).toFixed(2) + ' MB';
 }
 
+// ──────────────────────────────────────────────────────────────
+// Encrypted backup (AES-256-GCM + PBKDF2-SHA256)
+// ──────────────────────────────────────────────────────────────
+// File layout: MAGIC(12) | salt(16) | iv(12) | authTag(16) | ciphertext
+const ENC_MAGIC = Buffer.from('PRARAMBHAENC1');
+const ENC_ITERATIONS = 150000;
+
+function encryptBuffer(buffer, passphrase) {
+    if (!passphrase || String(passphrase).length < 8) throw new Error('A passphrase of at least 8 characters is required for an encrypted backup');
+    const crypto = require('crypto');
+    const salt = crypto.randomBytes(16);
+    const iv = crypto.randomBytes(12);
+    const key = crypto.pbkdf2Sync(String(passphrase), salt, ENC_ITERATIONS, 32, 'sha256');
+    const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+    const ciphertext = Buffer.concat([cipher.update(buffer), cipher.final()]);
+    const tag = cipher.getAuthTag();
+    return Buffer.concat([ENC_MAGIC, salt, iv, tag, ciphertext]);
+}
+
+function decryptBuffer(buffer, passphrase) {
+    if (!passphrase) throw new Error('The backup passphrase is required');
+    if (!Buffer.isBuffer(buffer) || buffer.length < ENC_MAGIC.length + 16 + 12 + 16) throw new Error('Not an encrypted backup file');
+    if (!buffer.slice(0, ENC_MAGIC.length).equals(ENC_MAGIC)) throw new Error('Not an encrypted backup file');
+    const crypto = require('crypto');
+    let off = ENC_MAGIC.length;
+    const salt = buffer.slice(off, off + 16); off += 16;
+    const iv = buffer.slice(off, off + 12); off += 12;
+    const tag = buffer.slice(off, off + 16); off += 16;
+    const ciphertext = buffer.slice(off);
+    const key = crypto.pbkdf2Sync(String(passphrase), salt, ENC_ITERATIONS, 32, 'sha256');
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAuthTag(tag);
+    try {
+        return Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+    } catch (e) {
+        throw new Error('Could not decrypt the backup: wrong passphrase or damaged file');
+    }
+}
+
+function isEncryptedBackup(filePath) {
+    try {
+        const fd = fs.openSync(filePath, 'r');
+        const head = Buffer.alloc(ENC_MAGIC.length);
+        fs.readSync(fd, head, 0, ENC_MAGIC.length, 0);
+        fs.closeSync(fd);
+        return head.equals(ENC_MAGIC);
+    } catch (e) { return false; }
+}
+
+/**
+ * Create an encrypted snapshot of the live database.
+ * @returns {Promise<object>} { path, filename, size, createdAt, encrypted:true }
+ */
+async function backupDatabaseEncrypted(db, dbPath, destPath, passphrase, info = {}) {
+    if (!db || typeof db.backup !== 'function') throw new Error('The database connection does not support online backup.');
+    if (!destPath) throw new Error('A destination path is required.');
+    if (!/\.(enc|dabe)$/i.test(destPath)) destPath += '.dabe';
+    const os = require('os');
+    const tmp = path.join(os.tmpdir(), `prarambha-enc-${Date.now()}-${Math.random().toString(16).slice(2)}.db`);
+    try {
+        await db.backup(tmp);
+        const plain = fs.readFileSync(tmp);
+        const encrypted = encryptBuffer(plain, passphrase);
+        const destDir = path.dirname(destPath);
+        if (!fs.existsSync(destDir)) fs.mkdirSync(destDir, { recursive: true });
+        fs.writeFileSync(destPath, encrypted);
+        const stats = fs.statSync(destPath);
+        const metadata = {
+            backup_type: 'encrypted-database-snapshot',
+            format: 'sqlite3+aes-256-gcm',
+            kdf: 'PBKDF2-SHA256',
+            iterations: ENC_ITERATIONS,
+            app_version: info.appVersion || null,
+            created_at: new Date().toISOString(),
+            source_database: dbPath,
+            backup_file_size: stats.size,
+            checksum_sha256: checksumFile(destPath),
+            plain_checksum_sha256: require('crypto').createHash('sha256').update(plain).digest('hex')
+        };
+        try { fs.writeFileSync(destPath + '.meta.json', JSON.stringify(metadata, null, 2)); } catch (e) { /* optional */ }
+        return { path: destPath, filename: path.basename(destPath), size: stats.size, createdAt: metadata.created_at, encrypted: true, metadata };
+    } finally {
+        try { fs.unlinkSync(tmp); } catch (e) { /* ignore */ }
+    }
+}
+
+/** Decrypt an encrypted backup into a plain SQLite file at destPath. */
+function decryptBackupFile(encPath, destPath, passphrase) {
+    if (!fs.existsSync(encPath)) throw new Error(`Encrypted backup not found: ${encPath}`);
+    const plain = decryptBuffer(fs.readFileSync(encPath), passphrase);
+    const destDir = path.dirname(destPath);
+    if (!fs.existsSync(destDir)) fs.mkdirSync(destDir, { recursive: true });
+    fs.writeFileSync(destPath, plain);
+    return { path: destPath, size: plain.length, createdAt: new Date().toISOString() };
+}
+
 module.exports = {
     backupDatabase,
     backupDatabaseToPath,
+    backupDatabaseEncrypted,
+    decryptBackupFile,
+    isEncryptedBackup,
+    encryptBuffer,
+    decryptBuffer,
     listBackups,
     deleteBackup,
     restoreDatabase,

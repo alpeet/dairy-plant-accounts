@@ -6,6 +6,8 @@
 const pageModules = {
     dashboard: renderDashboard,
     sales: renderSales,
+    'billing-control': () => renderBillingControl(),
+    'statutory-compliance': () => renderStatutoryCompliance(),
     purchases: renderPurchases,
     milk: renderMilkCollection,
     stock: renderStock,
@@ -53,6 +55,8 @@ const pageModules = {
 const pageTitles = {
     dashboard: 'Dashboard',
     sales: 'Sales Management',
+    'billing-control': 'Billing & Voucher Control / Number Sequence Register',
+    'statutory-compliance': 'Statutory Compliance (VAT, Returns, Ledger, TDS, Assets, CBMS)',
     purchases: 'Purchase Management',
     milk: 'Milk Collection',
     stock: 'Stock & Inventory',

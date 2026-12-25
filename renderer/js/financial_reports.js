@@ -2326,6 +2326,11 @@ async function editPaymentRecord(id) {
                 <label>Notes</label>
                 <textarea class="form-control" id="editPayNotes" rows="2">${escapeHtml(p.notes || '')}</textarea>
             </div>
+            <div class="form-group">
+                <label>Correction Reason (required) *</label>
+                <input type="text" class="form-control" id="editPayReason" placeholder="Why is this issued receipt/payment being corrected?">
+                <small style="color:var(--text-light);font-size:11px">Only an administrator or accountant can correct an issued document. The receipt number cannot change.</small>
+            </div>
             <div style="background:var(--bg);padding:10px;border-radius:6px;font-size:12px;color:var(--text-light)">
                 ℹ️ Amount cannot be changed. Changing the transaction type re-posts the ledger entry automatically.
             </div>
@@ -2360,11 +2365,16 @@ async function savePaymentRecordEdit() {
         accounting_date: document.getElementById('editPayAccountingDate')?.value || undefined,
         mode: document.getElementById('editPayMode')?.value || 'cash',
         transaction_type: document.getElementById('editPayType')?.value || '',
-        notes: document.getElementById('editPayNotes')?.value || ''
+        notes: document.getElementById('editPayNotes')?.value || '',
+        correction_reason: document.getElementById('editPayReason')?.value || ''
     };
     if (data.transaction_type === '') data.transaction_type = null;
 
     if (!data.date) { showToast('Date is required', 'error'); return; }
+    if (String(data.correction_reason || '').trim().length < 3) {
+        showToast('Enter a correction reason to change an issued receipt or payment', 'error');
+        return;
+    }
 
     const result = await window.api.updatePayment(data);
     if (result.success) {
@@ -2384,18 +2394,18 @@ async function deletePaymentRecord(id) {
     const p = records.find(r => r.id === id);
     if (!p) { showToast('Record not found', 'error'); return; }
 
-    const confirmed = await confirmAction(
-        `Delete this ${p.type === 'receipt' ? 'receipt' : 'payment'} record of ${formatCurrency(p.amount)} from ${escapeHtml(p.party_name || 'Unknown')}?`,
-        'This will also remove related ledger entries. This action cannot be undone.'
+    const reason = await askCancellationReason(
+        `Cancel this ${p.type === 'receipt' ? 'receipt' : 'payment'} of ${formatCurrency(p.amount)}?`,
+        'The document and its number stay in the register as Cancelled. Ledger entries are reversed.'
     );
-    if (!confirmed) return;
+    if (!reason) return;
 
-    const result = await window.api.deletePayment(id);
+    const result = await window.api.cancelPayment({ id, ...reason });
     if (result.success) {
-        showToast('Payment deleted successfully!', 'success');
+        showToast('Document cancelled — the number stays in the register', 'success');
         refreshAfterPaymentChange();
     } else {
-        showToast(result.error || 'Failed to delete', 'error');
+        showToast(result.error || 'Failed to cancel', 'error');
     }
 }
 

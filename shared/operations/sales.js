@@ -10,6 +10,7 @@
 
 const { logAudit } = require('./audit');
 const { getSaleSettlements, paymentStatus, round2 } = require('./accounting');
+const documents = require('./documents');
 const { toStock, withDisplayUnits } = require('./unit_conversion');
 // Lot costing is optional at runtime (tables may pre-date migration 23).
 let _costing = null;
@@ -64,27 +65,23 @@ function formatInvoiceNo(fy, seq) {
  */
 function takeInvoiceNo(db, date) {
     const fy = fiscalYearOf(date);
-    _ensureSequenceTable(db);
-    db.prepare('INSERT OR IGNORE INTO invoice_sequences (fy, next_no) VALUES (?, 1)').run(fy);
-    let seq = db.prepare('SELECT next_no FROM invoice_sequences WHERE fy = ?').get(fy).next_no;
-    // Skip numbers a historical/imported row already uses (e.g. INV-2083-00001).
-    const used = db.prepare('SELECT 1 FROM sales WHERE invoice_no = ?');
-    while (used.get(formatInvoiceNo(fy, seq))) seq++;
-    db.prepare('UPDATE invoice_sequences SET next_no = ? WHERE fy = ?').run(seq + 1, fy);
-    return formatInvoiceNo(fy, seq);
+    const number = documents.takeDocumentNo(db, 'sales_invoice', fy);
+    // Keep the older invoice_sequences mirror in step for existing reports.
+    try {
+        _ensureSequenceTable(db);
+        const seq = documents.parseDocumentNo('sales_invoice', fy, number);
+        db.prepare('INSERT OR IGNORE INTO invoice_sequences (fy, next_no) VALUES (?, 1)').run(fy);
+        db.prepare('UPDATE invoice_sequences SET next_no = ? WHERE fy = ?').run(seq + 1, fy);
+    } catch (e) { /* mirror only */ }
+    return number;
 }
 
 /** The number the next sale on `date` would receive (preview only, no reservation). */
 function peekInvoiceNo(db, date) {
     if (!date) return '';
     try {
-        _ensureSequenceTable(db);
         const fy = fiscalYearOf(date);
-        const row = db.prepare('SELECT next_no FROM invoice_sequences WHERE fy = ?').get(fy);
-        let seq = row ? row.next_no : 1;
-        const used = db.prepare('SELECT 1 FROM sales WHERE invoice_no = ?');
-        while (used.get(formatInvoiceNo(fy, seq))) seq++;
-        return formatInvoiceNo(fy, seq);
+        return documents.peekDocumentNo(db, 'sales_invoice', fy);
     } catch (e) {
         return '';
     }
@@ -98,15 +95,24 @@ function peekInvoiceNo(db, date) {
  */
 function _resolveInvoiceNo(db, requested, date, id) {
     const wanted = String(requested == null ? '' : requested).trim();
-    const number = (!wanted || wanted.toUpperCase() === 'AUTO') ? takeInvoiceNo(db, date) : wanted;
-    // Editing an invoice that already carries this number is not a collision:
-    // a historical duplicate must stay editable (the audit found 7) instead of
-    // making the document impossible to correct.
     if (id) {
-        const current = db.prepare('SELECT invoice_no FROM sales WHERE id = ?').get(id);
-        if (current && String(current.invoice_no || '').trim() === number) return number;
+        const current = db.prepare('SELECT * FROM sales WHERE id = ?').get(id);
+        if (!current) throw new Error('Sale not found');
+        if (current.doc_status === 'cancelled') {
+            throw new Error(`Cancelled invoice ${current.invoice_no} is read-only and cannot be changed`);
+        }
+        const existingNo = String(current.invoice_no || '').trim();
+        if (wanted && wanted.toUpperCase() !== 'AUTO' && wanted !== existingNo) {
+            throw new Error(`Issued invoice number ${existingNo} cannot be changed`);
+        }
+        return existingNo;
     }
-    const clash = db.prepare('SELECT id, date FROM sales WHERE invoice_no = ? AND id <> ?').get(number, id || 0);
+    // New sales: the server always allocates the number. A typed number is refused.
+    if (wanted && wanted.toUpperCase() !== 'AUTO') {
+        throw new Error('Invoice numbers are assigned by the system and cannot be typed manually');
+    }
+    const number = takeInvoiceNo(db, date);
+    const clash = db.prepare('SELECT id, date FROM sales WHERE invoice_no = ?').get(number);
     if (clash) {
         throw new Error(`Invoice number ${number} is already used by invoice #${clash.id} (${clash.date}) — nothing was saved`);
     }
@@ -137,12 +143,16 @@ function _postSaleReceipt(db, saleId, { party_id, date, amount, mode, invoice_no
     const received = round2(amount);
     if (!(received > 0)) return;
     const receiptMode = RECEIPT_MODES.includes(String(mode || '').toLowerCase()) ? String(mode).toLowerCase() : 'cash';
+    // The money received with the invoice is still a real receipt document with
+    // its own controlled number from the separate receipt series.
+    const receiptNo = documents.takeDocumentNo(db, 'cash_receipt', date);
     const ins = db.prepare(
-        "INSERT INTO payments (party_id, date, type, amount, mode, reference_type, reference_id, notes) VALUES (?, ?, 'receipt', ?, ?, 'sale', ?, ?)"
-    ).run(party_id, date, received, receiptMode, saleId, `Received on invoice ${invoice_no || ('#' + saleId)}`);
+        "INSERT INTO payments (party_id, date, type, amount, mode, reference_type, reference_id, notes, receipt_no, doc_status, issued_at) VALUES (?, ?, 'receipt', ?, ?, 'sale', ?, ?, ?, 'issued', datetime('now','localtime'))"
+    ).run(party_id, date, received, receiptMode, saleId, `Received on invoice ${invoice_no || ('#' + saleId)}`, receiptNo);
     db.prepare(
         "INSERT INTO ledger_entries (party_id, date, reference_type, reference_id, description, debit, credit, balance) VALUES (?, ?, 'payment_received', ?, ?, 0, ?, 0)"
     ).run(party_id, date, ins.lastInsertRowid, `Received on invoice ${invoice_no || ('#' + saleId)}`, received);
+    return { id: ins.lastInsertRowid, receipt_no: receiptNo };
 }
 
 /**
@@ -221,7 +231,23 @@ function saveSale(db, saleData) {
     const trx = db.transaction(() => {
         const { id, invoice_no: _invoiceNo, date, party_id, items: rawItems, subtotal: _subtotal, discount: _discount,
                 discount_percent, tax: _tax, grand_total: _grandTotal, paid_amount: _paidAmount, payment_mode, notes } = saleData;
-        // The browser may leave the number blank ("auto"): the server owns it.
+        // An issued invoice can only be corrected by an authorized user with a
+        // documented correction reason. Ordinary edits are refused.
+        if (id) {
+            const existing = db.prepare('SELECT * FROM sales WHERE id = ?').get(id);
+            if (!existing) throw new Error('Sale not found');
+            if (existing.doc_status === 'cancelled') throw new Error(`Cancelled invoice ${existing.invoice_no} is read-only and cannot be changed`);
+            const actor = saleData.created_by
+                ? db.prepare('SELECT id, role, username FROM users WHERE id = ?').get(saleData.created_by)
+                : null;
+            if (!actor || !['admin', 'accountant'].includes(actor.role)) {
+                throw new Error('Only an administrator or accountant can correct an issued invoice');
+            }
+            if (!String(saleData.correction_reason || '').trim() || String(saleData.correction_reason).trim().length < 3) {
+                throw new Error('A correction reason is required to change an issued invoice');
+            }
+        }
+        // The server always owns the invoice number.
         const invoice_no = _resolveInvoiceNo(db, _invoiceNo, date, id);
         // SECURITY: financial values are calculated here, never trusted from
         // the renderer/API. The client can only propose line quantity/rate and
@@ -264,7 +290,29 @@ function saveSale(db, saleData) {
         let discount = money(_discount, 'Discount');
         if (discountPct > 0) discount = round2((subtotal * discountPct) / 100);
         if (discount > subtotal + 0.005) throw new Error('Discount cannot exceed the subtotal');
-        const tax = money(_tax, 'Tax');
+        // VAT mode: when the business is VAT registered, the server derives
+        // VAT from each product's tax category / rate and adds it to the total.
+        // Otherwise the recorded tax is kept as-is (historical behaviour).
+        const settingsOps = require('./tax_and_statutory_settings');
+        const taxInvoiceOps = require('./tax_invoice');
+        let tax = money(_tax, 'Tax');
+        let taxableAmount = 0, exemptAmount = 0, vatRate = 0, isTaxInvoice = 0;
+        const statSettings = settingsOps.getStatutorySettings(db);
+        if (statSettings.vat_enabled) {
+            const vatCalc = taxInvoiceOps.computeVat(db, items, { discount, settings: statSettings });
+            tax = vatCalc.vat_amount;
+            taxableAmount = vatCalc.taxable_amount;
+            exemptAmount = vatCalc.exempt_amount;
+            vatRate = vatCalc.breakdown.length ? vatCalc.breakdown[0].rate : 0;
+            isTaxInvoice = 1;
+        } else {
+            taxableAmount = tax > 0 ? round2(subtotal - discount) : 0;
+            exemptAmount = tax > 0 ? 0 : round2(subtotal - discount);
+            vatRate = tax > 0 && (subtotal - discount) > 0 ? round2((tax / (subtotal - discount)) * 100) : 0;
+            isTaxInvoice = tax > 0 ? 1 : 0;
+        }
+        const buyerPan = String(saleData.buyer_pan || '').trim().slice(0, 30);
+        const buyerName = String(saleData.buyer_name || '').trim().slice(0, 120);
         const grand_total = round2(subtotal - discount + tax);
         if (grand_total < 0) throw new Error('Invoice total cannot be negative');
         const paid_amount = money(_paidAmount, 'Paid amount');
@@ -311,8 +359,8 @@ function saveSale(db, saleData) {
 
             // Update sale record
             db.prepare(
-                "UPDATE sales SET invoice_no=?, date=?, party_id=?, subtotal=?, discount=?, discount_percent=?, tax=?, grand_total=?, paid_amount=?, payment_mode=?, status=?, notes=?, updated_at=datetime('now','localtime') WHERE id=?"
-            ).run(invoice_no, date, party_id, subtotal, discount, discountPct, tax, grand_total, paid_amount, payment_mode, status, notes, id);
+                "UPDATE sales SET invoice_no=?, date=?, party_id=?, subtotal=?, discount=?, discount_percent=?, tax=?, grand_total=?, paid_amount=?, payment_mode=?, status=?, notes=?, buyer_pan=?, buyer_name=?, is_tax_invoice=?, taxable_amount=?, exempt_amount=?, vat_rate=?, vat_amount=?, updated_at=datetime('now','localtime') WHERE id=?"
+            ).run(invoice_no, date, party_id, subtotal, discount, discountPct, tax, grand_total, paid_amount, payment_mode, status, notes, buyerPan, buyerName, isTaxInvoice, taxableAmount, exemptAmount, vatRate, tax, id);
 
             // Re-insert items with stock deduction (manual items without product_id skip stock)
             for (const item of items) {
@@ -367,8 +415,8 @@ function saveSale(db, saleData) {
         } else {
             // ── New sale ──
             const result = db.prepare(
-                "INSERT INTO sales (invoice_no, date, party_id, subtotal, discount, discount_percent, tax, grand_total, paid_amount, payment_mode, status, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-            ).run(invoice_no, date, party_id, subtotal, discount, discountPct, tax, grand_total, paid_amount, payment_mode, status, notes);
+                "INSERT INTO sales (invoice_no, date, party_id, subtotal, discount, discount_percent, tax, grand_total, paid_amount, payment_mode, status, notes, buyer_pan, buyer_name, is_tax_invoice, taxable_amount, exempt_amount, vat_rate, vat_amount, doc_status, issued_at, issued_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'issued', datetime('now','localtime'), ?)"
+            ).run(invoice_no, date, party_id, subtotal, discount, discountPct, tax, grand_total, paid_amount, payment_mode, status, notes, buyerPan, buyerName, isTaxInvoice, taxableAmount, exemptAmount, vatRate, tax, saleData.created_by || null);
             const saleId = result.lastInsertRowid;
 
             for (const item of items) {
@@ -426,16 +474,23 @@ function saveSale(db, saleData) {
 }
 
 /**
- * Delete a sale with stock reversal and ledger cleanup.
+ * Cancel an issued sale. The invoice row, its lines and its number are kept
+ * forever with doc_status = 'cancelled'. Stock and ledger effects are reversed
+ * and a cancellation record (reason, user, time) is written.
  */
-function deleteSale(db, id, changedBy = null) {
+function cancelSale(db, id, options = {}) {
+    const reasonCode = options.reason_code || options.reasonCode || '';
+    const reasonText = options.reason_text || options.reasonText || '';
+    const changedBy = options.changedBy || options.changed_by || null;
     const trx = db.transaction(() => {
         const sale = db.prepare("SELECT * FROM sales WHERE id = ?").get(id);
+        if (!sale) throw new Error('Sale not found');
+        if (sale.doc_status === 'cancelled') throw new Error(`Invoice ${sale.invoice_no} is already cancelled`);
         const items = db.prepare("SELECT * FROM sales_items WHERE sale_id = ?").all(id);
 
         // Restore FIFO lot consumptions before the stock movements are undone.
         const costing = lotCosting();
-        if (costing && sale) {
+        if (costing) {
             try { costing.reverseSaleCosting(db, id); } catch (e) { /* pre-migration DB */ }
         }
 
@@ -449,18 +504,41 @@ function deleteSale(db, id, changedBy = null) {
             const stockQty = item.stock_quantity != null ? Number(item.stock_quantity) : Number(item.quantity) || 0;
             const newBalance = currentBal + stockQty;
             db.prepare(
-                "INSERT INTO stock_movements (product_id, date, type, inward_qty, outward_qty, balance_after, rate, notes, reference_type, reference_id) VALUES (?, ?, 'adjustment', ?, 0, ?, ?, 'Deleted Sale ' || ?, 'sale', ?)"
+                "INSERT INTO stock_movements (product_id, date, type, inward_qty, outward_qty, balance_after, rate, notes, reference_type, reference_id) VALUES (?, ?, 'adjustment', ?, 0, ?, ?, 'Cancelled Sale ' || ?, 'sale', ?)"
             ).run(item.product_id, sale.date, stockQty, newBalance, item.rate, sale.invoice_no, id);
         }
 
-        // Remove ledger, invoice-time receipt and sale
+        // Reverse financial effect: remove the party ledger rows. The invoice
+        // row and its number stay; the cancellation record holds the reason.
         db.prepare("DELETE FROM ledger_entries WHERE reference_type = 'sale' AND reference_id = ?").run(id);
-        _clearSaleReceipts(db, id);
-        db.prepare("DELETE FROM sales WHERE id = ?").run(id);
-        logAudit(db, 'sales', id, 'delete', sale, null, changedBy);
-        return { deleted: true };
+        db.prepare("DELETE FROM ledger_entries WHERE reference_type = 'payment_received' AND reference_id IN (SELECT id FROM payments WHERE reference_type = 'sale' AND reference_id = ?)").run(id);
+        db.prepare("UPDATE payments SET doc_status = 'cancelled', cancelled_at = datetime('now','localtime'), cancelled_by = ? WHERE reference_type = 'sale' AND reference_id = ?").run(changedBy, id);
+
+        const cancel = documents.recordCancellation(db, {
+            docType: 'sales_invoice', docId: id, docNo: sale.invoice_no, date: sale.date,
+            reasonCode, reasonText, cancelledBy: changedBy, approvedBy: options.approved_by || null,
+            reversalRef: `Stock/ledger reversed for invoice ${sale.invoice_no}`, adjustmentStatus: 'reversed'
+        });
+
+        db.prepare("UPDATE sales SET doc_status = 'cancelled', cancelled_at = datetime('now','localtime'), cancelled_by = ?, cancellation_id = ?, updated_at = datetime('now','localtime') WHERE id = ?")
+            .run(changedBy, cancel.id, id);
+        logAudit(db, 'sales', id, 'update', sale, { ...sale, doc_status: 'cancelled', cancellation_id: cancel.id, reason_code: cancel.reason.code, reason_text: cancel.reason.text }, changedBy);
+        logAudit(db, 'document_cancellations', cancel.id, 'create', null, { doc_type: 'sales_invoice', doc_id: id, doc_no: sale.invoice_no, reason_code: cancel.reason.code, reason_text: cancel.reason.text }, changedBy);
+        return { cancelled: true, id, invoice_no: sale.invoice_no, cancellation_id: cancel.id };
     });
     return trx();
+}
+
+/**
+ * Old delete endpoint. Issued invoices are never physically deleted: this is a
+ * controlled cancellation and therefore requires a reason.
+ */
+function deleteSale(db, id, changedBy = null, reason = null) {
+    const opts = (reason && typeof reason === 'object') ? { ...reason, changedBy } : { reason_code: reason, changedBy };
+    if (!opts.reason_code) {
+        throw new Error('Issued invoices cannot be deleted. Use Cancel with a documented reason.');
+    }
+    return cancelSale(db, id, opts);
 }
 
 /**
@@ -478,6 +556,6 @@ function _checkNegativeStock(db, newBalance, productName) {
 }
 
 module.exports = {
-    listSales, getSale, saveSale, deleteSale, RECEIPT_MODES,
+    listSales, getSale, saveSale, deleteSale, cancelSale, RECEIPT_MODES,
     fiscalYearOf, takeInvoiceNo, peekInvoiceNo
 };

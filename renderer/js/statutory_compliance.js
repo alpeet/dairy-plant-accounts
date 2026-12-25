@@ -1,0 +1,491 @@
+/**
+ * Statutory Compliance Center
+ * One page for the remaining compliance modules: VAT settings and tax
+ * invoice view, credit/debit notes, general ledger reports (journal, trial
+ * balance, balance sheet, cash flow), TDS, fixed assets, attachments and the
+ * CBMS export queue.
+ */
+(function () {
+    const S = { settings: null, tab: 'invoice', parties: [], products: [] };
+
+    function h(v) { return (typeof escapeHtml === 'function') ? escapeHtml(String(v == null ? '' : v)) : String(v == null ? '' : v); }
+    function money(v) { return (typeof formatCurrency === 'function') ? formatCurrency(Number(v) || 0) : (Number(v) || 0).toFixed(2); }
+    function unpack(res) { return res && res.success ? res.data : (res && res.data !== undefined ? res.data : null); }
+
+    async function loadRefData() {
+        try {
+            if (!S.parties.length && window.api.getParties) {
+                const r = await window.api.getParties({});
+                S.parties = (r && r.success ? r.data : r) || [];
+            }
+            if (!S.products.length && window.api.getProducts) {
+                const r = await window.api.getProducts({});
+                S.products = (r && r.success ? r.data : r) || [];
+            }
+        } catch (e) { /* reference data is optional */ }
+    }
+
+    function partyOptions() {
+        return S.parties.map(p => `<option value="${p.id}">${h(p.name)}</option>`).join('');
+    }
+    function productOptions() {
+        return S.products.map(p => `<option value="${p.id}">${h(p.name)}</option>`).join('');
+    }
+
+    async function renderStatutoryCompliance() {
+        const container = document.getElementById('page-statutory-compliance');
+        if (!container) return;
+        container.innerHTML = '<div class="loading" style="text-align:center;padding:40px">Loading compliance center...</div>';
+        await loadRefData();
+        const res = await window.api.getStatutorySettings();
+        S.settings = unpack(res) || {};
+        drawPage(container);
+    }
+
+    function drawPage(container) {
+        const s = S.settings || {};
+        const tabs = [
+            ['invoice', 'VAT Tax Invoice'],
+            ['notes', 'Credit / Debit Notes'],
+            ['ledger', 'Journal / Trial Balance / Balance Sheet'],
+            ['tds', 'TDS'],
+            ['assets', 'Fixed Assets'],
+            ['attachments', 'Attachments'],
+            ['cbms', 'CBMS Export']
+        ];
+        container.innerHTML = `
+            <div class="card" style="margin-bottom:16px">
+                <div class="card-header"><h2>Statutory Settings</h2><span style="font-size:12px;color:var(--text-light)">VAT registration, seller PAN/VAT and CBMS endpoint</span></div>
+                <div style="padding:16px;display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px">
+                    <div class="form-group"><label>VAT Registered</label>
+                        <select class="form-control" id="stVatRegistered">
+                            <option value="0" ${s.vat_registered === '1' ? '' : 'selected'}>No</option>
+                            <option value="1" ${s.vat_registered === '1' ? 'selected' : ''}>Yes</option>
+                        </select>
+                    </div>
+                    <div class="form-group"><label>Seller VAT Number</label><input class="form-control" id="stVatNumber" value="${h(s.vat_number || '')}"></div>
+                    <div class="form-group"><label>Seller PAN</label><input class="form-control" id="stSellerPan" value="${h(s.seller_pan || '')}"></div>
+                    <div class="form-group"><label>Default VAT Rate (%)</label><input class="form-control" id="stDefaultRate" type="number" step="0.01" value="${h(s.default_vat_rate || '13')}"></div>
+                    <div class="form-group"><label>Invoice Footer</label><input class="form-control" id="stFooter" value="${h(s.invoice_footer || '')}"></div>
+                    <div class="form-group"><label>CBMS Enabled</label>
+                        <select class="form-control" id="stCbmsEnabled">
+                            <option value="0" ${s.cbms_enabled === '1' ? '' : 'selected'}>No (offline export)</option>
+                            <option value="1" ${s.cbms_enabled === '1' ? 'selected' : ''}>Yes</option>
+                        </select>
+                    </div>
+                    <div class="form-group"><label>CBMS URL</label><input class="form-control" id="stCbmsUrl" value="${h(s.cbms_url || '')}"></div>
+                    <div class="form-group"><label>CBMS API Key</label><input class="form-control" id="stCbmsKey" type="password" value="${h(s.cbms_api_key || '')}"></div>
+                </div>
+                <div style="padding:0 16px 16px"><button class="btn btn-primary" onclick="saveStatutorySettingsUI()">Save Settings</button></div>
+            </div>
+
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:14px">
+                ${tabs.map(([k, label]) => `<button class="btn ${S.tab === k ? 'btn-primary' : 'btn-secondary'}" onclick="statutoryTab('${k}')">${label}</button>`).join('')}
+            </div>
+            <div id="statutoryTabBody"></div>
+        `;
+        drawTab();
+    }
+
+    function statutoryTab(tab) {
+        S.tab = tab;
+        const container = document.getElementById('page-statutory-compliance');
+        if (container) drawPage(container);
+    }
+
+    function drawTab() {
+        const body = document.getElementById('statutoryTabBody');
+        if (!body) return;
+        if (S.tab === 'invoice') return drawInvoiceTab(body);
+        if (S.tab === 'notes') return drawNotesTab(body);
+        if (S.tab === 'ledger') return drawLedgerTab(body);
+        if (S.tab === 'tds') return drawTdsTab(body);
+        if (S.tab === 'assets') return drawAssetsTab(body);
+        if (S.tab === 'attachments') return drawAttachmentsTab(body);
+        if (S.tab === 'cbms') return drawCbmsTab(body);
+    }
+
+    // ── VAT Tax Invoice ──
+    function drawInvoiceTab(body) {
+        body.innerHTML = `
+            <div class="card" style="margin-bottom:16px">
+                <div class="card-header"><h2>Product Tax Category</h2><span style="font-size:12px;color:var(--text-light)">Controls the VAT rate used on new sale lines</span></div>
+                <div style="padding:16px;display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap">
+                    <div class="form-group" style="margin:0"><label>Product</label><select class="form-control" id="ptcProduct">${productOptions()}</select></div>
+                    <div class="form-group" style="margin:0"><label>Tax Category</label><select class="form-control" id="ptcCategory"><option value="">Use rate</option><option value="vat_13">VAT 13% (standard)</option><option value="vat_5">VAT 5%</option><option value="exempt">Exempt</option><option value="zero">Zero-rated</option></select></div>
+                    <div class="form-group" style="margin:0"><label>VAT Rate (%)</label><input class="form-control" id="ptcRate" type="number" step="0.01" value="0" style="width:120px"></div>
+                    <button class="btn btn-primary" onclick="saveProductTaxUI()">Save Tax Category</button>
+                </div>
+            </div>
+            <div class="card">
+                <div class="card-header"><h2>VAT Tax Invoice View</h2><span style="font-size:12px;color:var(--text-light)">Enter the sale id to see seller/buyer details, VAT breakdown, words and QR</span></div>
+                <div style="padding:16px;display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap">
+                    <div class="form-group" style="margin:0"><label>Sale ID</label><input class="form-control" id="stInvoiceId" type="number" min="1" style="width:160px"></div>
+                    <button class="btn btn-primary" onclick="loadTaxInvoiceUI()">Load Invoice</button>
+                </div>
+                <div id="stInvoiceResult" style="padding:16px"></div>
+            </div>`;
+    }
+
+    window.saveProductTaxUI = async function () {
+        const id = Number(document.getElementById('ptcProduct')?.value || 0);
+        if (!id) return;
+        const res = await window.api.getProduct(id);
+        if (!res || !res.success) { if (typeof showToast === 'function') showToast('Product not found', 'error'); return; }
+        const product = res.data;
+        product.tax_category = document.getElementById('ptcCategory')?.value || '';
+        product.vat_rate = Number(document.getElementById('ptcRate')?.value || 0);
+        const saved = await window.api.saveProduct(product);
+        if (saved && saved.success) {
+            S.products = S.products.map(p => p.id === id ? { ...p, tax_category: product.tax_category, vat_rate: product.vat_rate } : p);
+            if (typeof showToast === 'function') showToast('Product tax category saved');
+        } else if (typeof showToast === 'function') showToast('Error: ' + (saved && saved.error || 'Could not save'), 'error');
+    };
+
+    window.loadTaxInvoiceUI = async function () {
+        const id = Number(document.getElementById('stInvoiceId')?.value || 0);
+        const out = document.getElementById('stInvoiceResult');
+        if (!out) return;
+        if (!id) { out.innerHTML = '<div class="error">Enter a valid sale id.</div>'; return; }
+        const res = await window.api.getTaxInvoice({ id });
+        if (!res || !res.success) { out.innerHTML = `<div class="error">${h(res && res.error || 'Invoice not found')}</div>`; return; }
+        const ti = res.data;
+        out.innerHTML = `
+            <div class="card">
+                <div style="padding:16px">
+                    <h3>${ti.is_tax_invoice ? 'TAX INVOICE' : 'SALE INVOICE'} ${h(ti.invoice_no)}</h3>
+                    <p style="font-size:12px;color:var(--text-light)">${h(ti.seller.name)} — PAN: ${h(ti.seller.pan || '-')} | VAT No: ${h(ti.seller.vat_no || '-')}</p>
+                    <p><strong>Buyer:</strong> ${h(ti.buyer.name)} — PAN: ${h(ti.buyer.pan || '-')}</p>
+                    <table>
+                        <thead><tr><th>#</th><th>Product</th><th class="text-right">Qty</th><th class="text-right">Rate</th><th class="text-right">Amount</th><th class="text-right">VAT %</th><th class="text-right">VAT</th></tr></thead>
+                        <tbody>${(ti.lines || []).map((l, i) => `<tr><td>${i + 1}</td><td>${h(l.product_name)}</td><td class="text-right">${h(l.quantity)}</td><td class="text-right">${money(l.rate)}</td><td class="text-right">${money(l.amount)}</td><td class="text-right">${h(l.vat_rate || 0)}</td><td class="text-right">${money(l.vat_amount)}</td></tr>`).join('')}</tbody>
+                    </table>
+                    <div class="summary">
+                        <div class="summary-row"><span>Subtotal:</span><span>${money(ti.subtotal)}</span></div>
+                        <div class="summary-row"><span>Discount:</span><span>${money(ti.discount)}</span></div>
+                        <div class="summary-row"><span>Taxable Amount:</span><span>${money(ti.taxable_amount)}</span></div>
+                        <div class="summary-row"><span>Exempt / Zero-rated:</span><span>${money(ti.exempt_amount)}</span></div>
+                        <div class="summary-row"><span>VAT Amount:</span><span>${money(ti.vat_amount)}</span></div>
+                        <div class="summary-row" style="font-weight:700"><span>Grand Total:</span><span>${money(ti.grand_total)}</span></div>
+                    </div>
+                    <p><strong>Amount in words:</strong> ${h(ti.amount_in_words)}</p>
+                    <div style="display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap">
+                        <div style="width:120px">${ti.qr_svg || ''}</div>
+                        <div style="font-size:11px;color:var(--text-light);max-width:420px">QR payload: internal invoice verification payload. It is not an IRD-approved QR until CBMS credentials and the official endpoint are configured.</div>
+                    </div>
+                </div>
+            </div>`;
+    };
+
+    // ── Credit / Debit Notes ──
+    function drawNotesTab(body) {
+        body.innerHTML = `
+            <div class="card" style="margin-bottom:16px">
+                <div class="card-header"><h2>New Credit / Debit Note</h2></div>
+                <div style="padding:16px;display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px">
+                    <div class="form-group"><label>Type</label><select class="form-control" id="cnType"><option value="credit">Credit Note (Sales Return)</option><option value="debit">Debit Note (Purchase Return)</option></select></div>
+                    <div class="form-group"><label>Date (BS)</label><input class="form-control" id="cnDate" value="${typeof today === 'function' ? today() : ''}"></div>
+                    <div class="form-group"><label>Party</label><select class="form-control" id="cnParty">${partyOptions()}</select></div>
+                    <div class="form-group"><label>Product</label><select class="form-control" id="cnProduct">${productOptions()}</select></div>
+                    <div class="form-group"><label>Quantity</label><input class="form-control" id="cnQty" type="number" step="0.01" value="1"></div>
+                    <div class="form-group"><label>Rate</label><input class="form-control" id="cnRate" type="number" step="0.01" value="0"></div>
+                    <div class="form-group"><label>Reason *</label><input class="form-control" id="cnReason" placeholder="Reason for return"></div>
+                </div>
+                <div style="padding:0 16px 16px"><button class="btn btn-primary" onclick="saveCreditNoteUI()">Save Note</button></div>
+            </div>
+            <div class="card"><div class="card-header"><h2>Notes</h2></div><div id="cnList" style="padding:16px">Loading...</div></div>`;
+        refreshNotesUI();
+    }
+
+    async function refreshNotesUI() {
+        const box = document.getElementById('cnList');
+        if (!box) return;
+        const res = await window.api.getCreditNotes({});
+        const rows = unpack(res) || [];
+        box.innerHTML = rows.length ? `<div class="table-container"><table><thead><tr><th>Note No</th><th>Type</th><th>Date</th><th>Party</th><th class="text-right">Total</th><th>Status</th><th></th></tr></thead><tbody>${rows.map(n => `<tr><td>${h(n.note_no)}</td><td>${n.note_type === 'credit' ? 'Credit' : 'Debit'}</td><td>${h(n.date)}</td><td>${h(n.party_name)}</td><td class="text-right">${money(n.total)}</td><td>${h(n.doc_status)}</td><td>${n.doc_status === 'issued' ? `<button class="btn btn-danger btn-sm" onclick="cancelCreditNoteUI(${n.id})">Cancel</button>` : ''}</td></tr>`).join('')}</tbody></table></div>` : '<div style="color:var(--text-light)">No notes yet.</div>';
+    }
+
+    window.saveCreditNoteUI = async function () {
+        const productId = Number(document.getElementById('cnProduct')?.value || 0);
+        const product = S.products.find(p => p.id === productId);
+        const data = {
+            note_type: document.getElementById('cnType')?.value,
+            date: document.getElementById('cnDate')?.value,
+            party_id: Number(document.getElementById('cnParty')?.value || 0),
+            reason: document.getElementById('cnReason')?.value,
+            items: [{ product_id: productId, product_name: product ? product.name : '', quantity: Number(document.getElementById('cnQty')?.value || 0), unit: product ? product.unit : 'kg', rate: Number(document.getElementById('cnRate')?.value || 0) }]
+        };
+        const res = await window.api.saveCreditNote(data);
+        if (res && res.success) {
+            if (typeof showToast === 'function') showToast(`Saved ${res.data.note_no}`);
+            document.getElementById('cnReason').value = '';
+            refreshNotesUI();
+        } else if (typeof showToast === 'function') showToast('Error: ' + (res && res.error || 'Could not save'), 'error');
+    };
+
+    window.cancelCreditNoteUI = async function (id) {
+        const reason = window.prompt('Cancellation reason (min 3 characters):');
+        if (!reason) return;
+        const res = await window.api.cancelCreditNote({ id, reason_code: 'other', reason_text: reason });
+        if (res && res.success) refreshNotesUI();
+        else if (typeof showToast === 'function') showToast('Error: ' + (res && res.error || 'Could not cancel'), 'error');
+    };
+
+    // ── General ledger reports ──
+    function drawLedgerTab(body) {
+        body.innerHTML = `
+            <div class="card">
+                <div class="card-header"><h2>General Ledger Reports</h2><span style="font-size:12px;color:var(--text-light)">Derived double-entry journal. Nothing is posted to stored documents.</span></div>
+                <div style="padding:16px;display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end">
+                    <div class="form-group" style="margin:0"><label>From (BS)</label><input class="form-control" id="glFrom" placeholder="2083-04-01"></div>
+                    <div class="form-group" style="margin:0"><label>To / As of (BS)</label><input class="form-control" id="glTo" placeholder="2083-12-32"></div>
+                    <button class="btn btn-primary" onclick="runLedgerUI('trial')">Trial Balance</button>
+                    <button class="btn btn-primary" onclick="runLedgerUI('bs')">Balance Sheet</button>
+                    <button class="btn btn-primary" onclick="runLedgerUI('cf')">Cash Flow</button>
+                    <button class="btn btn-secondary" onclick="runLedgerUI('journal')">Journal</button>
+                </div>
+                <div id="glResult" style="padding:16px"></div>
+            </div>`;
+    }
+
+    window.runLedgerUI = async function (kind) {
+        const from_date = document.getElementById('glFrom')?.value || '';
+        const to_date = document.getElementById('glTo')?.value || '';
+        const out = document.getElementById('glResult');
+        if (!out) return;
+        out.innerHTML = 'Loading...';
+        if (kind === 'trial') {
+            const res = await window.api.getTrialBalance({ from_date, to_date });
+            if (!res.success) { out.innerHTML = `<div class="error">${h(res.error)}</div>`; return; }
+            const d = res.data;
+            out.innerHTML = `<h3>Trial Balance ${d.balanced ? '(Balanced)' : '(NOT BALANCED)'}</h3><div class="table-container"><table><thead><tr><th>Code</th><th>Account</th><th>Type</th><th class="text-right">Debit</th><th class="text-right">Credit</th></tr></thead><tbody>${d.rows.map(r => `<tr><td>${h(r.code)}</td><td>${h(r.name)}</td><td>${h(r.type)}</td><td class="text-right">${money(r.debit)}</td><td class="text-right">${money(r.credit)}</td></tr>`).join('')}</tbody><tfoot><tr><th colspan="3">Total</th><th class="text-right">${money(d.total_debit)}</th><th class="text-right">${money(d.total_credit)}</th></tr></tfoot></table></div>`;
+        } else if (kind === 'bs') {
+            const res = await window.api.getBalanceSheet({ as_of: to_date });
+            if (!res.success) { out.innerHTML = `<div class="error">${h(res.error)}</div>`; return; }
+            const d = res.data;
+            const sec = (title, items, total) => `<h4>${title}</h4><table><tbody>${items.map(i => `<tr><td>${h(i.code)} ${h(i.name)}</td><td class="text-right">${money(i.amount)}</td></tr>`).join('')}<tr><th>Total ${title}</th><th class="text-right">${money(total)}</th></tr></tbody></table>`;
+            out.innerHTML = `<h3>Balance Sheet as of ${h(d.as_of || '-')} ${d.balanced ? '(Balanced)' : '(Difference ' + money(d.difference) + ')'}</h3>${sec('Assets', d.assets.items, d.assets.total)}${sec('Liabilities', d.liabilities.items, d.liabilities.total)}<h4>Equity</h4><table><tbody>${d.equity.items.map(i => `<tr><td>${h(i.code)} ${h(i.name)}</td><td class="text-right">${money(i.amount)}</td></tr>`).join('')}<tr><td>Profit / (Loss) for period</td><td class="text-right">${money(d.net_profit)}</td></tr><tr><th>Total Equity</th><th class="text-right">${money(d.equity.total)}</th></tr></tbody></table>`;
+        } else if (kind === 'cf') {
+            const res = await window.api.getCashFlow({ from_date, to_date });
+            if (!res.success) { out.innerHTML = `<div class="error">${h(res.error)}</div>`; return; }
+            const d = res.data;
+            const sec = (title, s) => `<tr><td>${title}</td><td class="text-right">${money(s.inflow)}</td><td class="text-right">${money(s.outflow)}</td><td class="text-right">${money(s.net)}</td></tr>`;
+            out.innerHTML = `<h3>Cash Flow Statement</h3><table><thead><tr><th>Section</th><th class="text-right">Inflow</th><th class="text-right">Outflow</th><th class="text-right">Net</th></tr></thead><tbody>${sec('Operating', d.operating)}${sec('Investing', d.investing)}${sec('Financing', d.financing)}</tbody></table><p>Opening cash: <strong>${money(d.opening_cash)}</strong> | Net change: <strong>${money(d.net_change)}</strong> | Closing cash: <strong>${money(d.closing_cash)}</strong></p>`;
+        } else {
+            const res = await window.api.getJournal({ from_date, to_date });
+            if (!res.success) { out.innerHTML = `<div class="error">${h(res.error)}</div>`; return; }
+            const entries = res.data.entries || [];
+            out.innerHTML = `<h3>Journal (${entries.length} entries)</h3>${entries.slice(0, 300).map(e => `<div style="margin-bottom:8px;font-size:12px"><strong>${h(e.date)} — ${h(e.description)}</strong><table><tbody>${e.lines.map(l => `<tr><td>${h(l.account_name)}</td><td class="text-right">${l.debit ? money(l.debit) + ' Dr' : ''}</td><td class="text-right">${l.credit ? money(l.credit) + ' Cr' : ''}</td></tr>`).join('')}</tbody></table></div>`).join('')}`;
+        }
+    };
+
+    // ── TDS ──
+    function drawTdsTab(body) {
+        const sections = [['rent', 'Rent (10%)', 10], ['service', 'Service / Contract (1.5%)', 1.5], ['salary', 'Salary (slab)', 0], ['interest', 'Interest (15%)', 15], ['dividend', 'Dividend (5%)', 5], ['other', 'Other', 0]];
+        body.innerHTML = `
+            <div class="card" style="margin-bottom:16px">
+                <div class="card-header"><h2>Record TDS</h2></div>
+                <div style="padding:16px;display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px">
+                    <div class="form-group"><label>Party</label><select class="form-control" id="tdsParty">${partyOptions()}</select></div>
+                    <div class="form-group"><label>Date (BS)</label><input class="form-control" id="tdsDate" value="${typeof today === 'function' ? today() : ''}"></div>
+                    <div class="form-group"><label>Section</label><select class="form-control" id="tdsSection">${sections.map(([c, l]) => `<option value="${c}">${l}</option>`).join('')}</select></div>
+                    <div class="form-group"><label>Base Amount</label><input class="form-control" id="tdsBase" type="number" step="0.01" value="0"></div>
+                    <div class="form-group"><label>Rate (%)</label><input class="form-control" id="tdsRate" type="number" step="0.01" value="10"></div>
+                </div>
+                <div style="padding:0 16px 16px"><button class="btn btn-primary" onclick="saveTdsUI()">Record TDS</button></div>
+            </div>
+            <div class="card"><div class="card-header"><h2>TDS Report</h2></div><div id="tdsList" style="padding:16px">Loading...</div></div>`;
+        refreshTdsUI();
+    }
+
+    async function refreshTdsUI() {
+        const box = document.getElementById('tdsList');
+        if (!box) return;
+        const res = await window.api.getTdsReport({});
+        const d = unpack(res) || { entries: [], total_tds: 0, total_base: 0 };
+        box.innerHTML = `<p>Total base: <strong>${money(d.total_base)}</strong> | Total TDS: <strong>${money(d.total_tds)}</strong></p>` + (d.entries.length ? `<div class="table-container"><table><thead><tr><th>Date</th><th>Party</th><th>Section</th><th class="text-right">Base</th><th class="text-right">Rate %</th><th class="text-right">TDS</th><th></th></tr></thead><tbody>${d.entries.map(t => `<tr><td>${h(t.date)}</td><td>${h(t.party_name)}</td><td>${h(t.section)}</td><td class="text-right">${money(t.base_amount)}</td><td class="text-right">${h(t.rate)}</td><td class="text-right">${money(t.tds_amount)}</td><td><button class="btn btn-danger btn-sm" onclick="deleteTdsUI(${t.id})">Delete</button></td></tr>`).join('')}</tbody></table></div>` : '<div style="color:var(--text-light)">No TDS entries yet.</div>');
+    }
+
+    window.saveTdsUI = async function () {
+        const res = await window.api.recordTds({
+            party_id: Number(document.getElementById('tdsParty')?.value || 0),
+            date: document.getElementById('tdsDate')?.value,
+            section: document.getElementById('tdsSection')?.value,
+            base_amount: Number(document.getElementById('tdsBase')?.value || 0),
+            rate: Number(document.getElementById('tdsRate')?.value || 0)
+        });
+        if (res && res.success) refreshTdsUI();
+        else if (typeof showToast === 'function') showToast('Error: ' + (res && res.error || 'Could not record TDS'), 'error');
+    };
+    window.deleteTdsUI = async function (id) {
+        const res = await window.api.deleteTds(id);
+        if (res && res.success) refreshTdsUI();
+    };
+
+    // ── Fixed assets ──
+    function drawAssetsTab(body) {
+        body.innerHTML = `
+            <div class="card" style="margin-bottom:16px">
+                <div class="card-header"><h2>Add Fixed Asset</h2></div>
+                <div style="padding:16px;display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px">
+                    <div class="form-group"><label>Name</label><input class="form-control" id="faName"></div>
+                    <div class="form-group"><label>Category</label><select class="form-control" id="faCategory">${['Land', 'Building', 'Plant & Machinery', 'Vehicle', 'Furniture', 'Computer & Equipment', 'Other'].map(c => `<option>${c}</option>`).join('')}</select></div>
+                    <div class="form-group"><label>Purchase Date (BS)</label><input class="form-control" id="faDate" value="${typeof today === 'function' ? today() : ''}"></div>
+                    <div class="form-group"><label>Cost</label><input class="form-control" id="faCost" type="number" step="0.01" value="0"></div>
+                    <div class="form-group"><label>Salvage Value</label><input class="form-control" id="faSalvage" type="number" step="0.01" value="0"></div>
+                    <div class="form-group"><label>Useful Life (years)</label><input class="form-control" id="faLife" type="number" step="0.5" value="5"></div>
+                </div>
+                <div style="padding:0 16px 16px"><button class="btn btn-primary" onclick="saveFixedAssetUI()">Save Asset</button></div>
+            </div>
+            <div class="card"><div class="card-header"><h2>Fixed Asset Register</h2><span id="faAsOf" style="font-size:12px;color:var(--text-light)"></span></div><div id="faList" style="padding:16px">Loading...</div></div>`;
+        refreshAssetsUI();
+    }
+
+    async function refreshAssetsUI() {
+        const box = document.getElementById('faList');
+        if (!box) return;
+        const res = await window.api.getFixedAssetReport({});
+        const d = unpack(res) || { assets: [], total_cost: 0, total_accumulated_depreciation: 0, total_book_value: 0 };
+        box.innerHTML = `<p>Cost: <strong>${money(d.total_cost)}</strong> | Accumulated depreciation: <strong>${money(d.total_accumulated_depreciation)}</strong> | Book value: <strong>${money(d.total_book_value)}</strong></p>` + (d.assets.length ? `<div class="table-container"><table><thead><tr><th>Code</th><th>Name</th><th>Category</th><th>Purchase</th><th class="text-right">Cost</th><th class="text-right">Accum. Dep.</th><th class="text-right">Book Value</th></tr></thead><tbody>${d.assets.map(a => `<tr><td>${h(a.asset_code)}</td><td>${h(a.name)}</td><td>${h(a.category)}</td><td>${h(a.purchase_date)}</td><td class="text-right">${money(a.cost)}</td><td class="text-right">${money(a.accumulated_depreciation)}</td><td class="text-right">${money(a.book_value)}</td></tr>`).join('')}</tbody></table></div>` : '<div style="color:var(--text-light)">No fixed assets yet.</div>');
+    }
+
+    window.saveFixedAssetUI = async function () {
+        const res = await window.api.saveFixedAsset({
+            name: document.getElementById('faName')?.value,
+            category: document.getElementById('faCategory')?.value,
+            purchase_date: document.getElementById('faDate')?.value,
+            cost: Number(document.getElementById('faCost')?.value || 0),
+            salvage_value: Number(document.getElementById('faSalvage')?.value || 0),
+            useful_life_years: Number(document.getElementById('faLife')?.value || 5)
+        });
+        if (res && res.success) { document.getElementById('faName').value = ''; refreshAssetsUI(); }
+        else if (typeof showToast === 'function') showToast('Error: ' + (res && res.error || 'Could not save asset'), 'error');
+    };
+
+    // ── Attachments ──
+    function drawAttachmentsTab(body) {
+        body.innerHTML = `
+            <div class="card" style="margin-bottom:16px">
+                <div class="card-header"><h2>Upload Attachment</h2></div>
+                <div style="padding:16px;display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px">
+                    <div class="form-group"><label>Entity Type</label><select class="form-control" id="attType"><option value="sales_invoice">Sales Invoice</option><option value="purchase">Purchase</option><option value="payment">Payment</option><option value="credit_note">Credit Note</option><option value="fixed_asset">Fixed Asset</option><option value="party">Party</option><option value="other">Other</option></select></div>
+                    <div class="form-group"><label>Entity ID</label><input class="form-control" id="attEntityId" type="number" min="1"></div>
+                    <div class="form-group"><label>File (max 10 MB)</label><input class="form-control" id="attFile" type="file"></div>
+                    <div class="form-group"><label>Notes</label><input class="form-control" id="attNotes"></div>
+                </div>
+                <div style="padding:0 16px 16px"><button class="btn btn-primary" onclick="uploadAttachmentUI()">Upload</button></div>
+            </div>
+            <div class="card"><div class="card-header"><h2>Attachments</h2></div><div id="attList" style="padding:16px">Loading...</div></div>`;
+        refreshAttachmentsUI();
+    }
+
+    async function refreshAttachmentsUI() {
+        const box = document.getElementById('attList');
+        if (!box) return;
+        const res = await window.api.getAttachments({});
+        const rows = unpack(res) || [];
+        box.innerHTML = rows.length ? `<div class="table-container"><table><thead><tr><th>File</th><th>Type</th><th>Entity</th><th>Size</th><th>Uploaded</th><th></th></tr></thead><tbody>${rows.map(a => `<tr><td>${h(a.file_name)}</td><td>${h(a.entity_type)}</td><td>${h(a.entity_id)}</td><td>${h(a.size_bytes)} B</td><td>${h(a.created_at)}</td><td><button class="btn btn-secondary btn-sm" onclick="openAttachmentUI(${a.id})">Open</button> <button class="btn btn-danger btn-sm" onclick="deleteAttachmentUI(${a.id})">Delete</button></td></tr>`).join('')}</tbody></table></div>` : '<div style="color:var(--text-light)">No attachments yet.</div>';
+    }
+
+    window.uploadAttachmentUI = function () {
+        const input = document.getElementById('attFile');
+        const file = input && input.files && input.files[0];
+        if (!file) { if (typeof showToast === 'function') showToast('Choose a file first', 'error'); return; }
+        const reader = new FileReader();
+        reader.onload = async () => {
+            const res = await window.api.saveAttachment({
+                entity_type: document.getElementById('attType')?.value,
+                entity_id: Number(document.getElementById('attEntityId')?.value || 0) || null,
+                file_name: file.name,
+                mime_type: file.type || 'application/octet-stream',
+                data_base64: String(reader.result || ''),
+                notes: document.getElementById('attNotes')?.value || ''
+            });
+            if (res && res.success) { input.value = ''; refreshAttachmentsUI(); }
+            else if (typeof showToast === 'function') showToast('Error: ' + (res && res.error || 'Upload failed'), 'error');
+        };
+        reader.readAsDataURL(file);
+    };
+    window.openAttachmentUI = async function (id) {
+        const res = await window.api.readAttachment(id);
+        if (!res || !res.success) { if (typeof showToast === 'function') showToast('File not available', 'error'); return; }
+        const meta = res.data;
+        const bytes = Uint8Array.from(atob(meta.data_base64 || ''), c => c.charCodeAt(0));
+        const blob = new Blob([bytes], { type: meta.mime_type || 'application/octet-stream' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url; a.download = meta.file_name || 'attachment'; a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 2000);
+    };
+    window.deleteAttachmentUI = async function (id) {
+        if (!window.confirm('Delete this attachment?')) return;
+        const res = await window.api.deleteAttachment(id);
+        if (res && res.success) refreshAttachmentsUI();
+    };
+
+    // ── CBMS ──
+    function drawCbmsTab(body) {
+        body.innerHTML = `
+            <div class="card" style="margin-bottom:16px">
+                <div class="card-header"><h2>CBMS Export / Queue</h2><span style="font-size:12px;color:var(--text-light)">Offline export works without credentials. Submission only happens after the endpoint is configured.</span></div>
+                <div style="padding:16px;display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end">
+                    <div class="form-group" style="margin:0"><label>Sale ID to Queue</label><input class="form-control" id="cbmsSaleId" type="number" min="1" style="width:160px"></div>
+                    <button class="btn btn-primary" onclick="queueCbmsUI()">Queue Invoice</button>
+                    <div class="form-group" style="margin:0"><label>From (BS)</label><input class="form-control" id="cbmsFrom" placeholder="2083-04-01"></div>
+                    <div class="form-group" style="margin:0"><label>To (BS)</label><input class="form-control" id="cbmsTo" placeholder="2083-12-32"></div>
+                    <button class="btn btn-secondary" onclick="exportCbmsUI()">Export Batch</button>
+                </div>
+                <div id="cbmsResult" style="padding:16px"></div>
+            </div>
+            <div class="card"><div class="card-header"><h2>Submission Queue</h2></div><div id="cbmsList" style="padding:16px">Loading...</div></div>`;
+        refreshCbmsUI();
+    }
+
+    async function refreshCbmsUI() {
+        const box = document.getElementById('cbmsList');
+        if (!box) return;
+        const res = await window.api.getCbmsSubmissions({});
+        const rows = unpack(res) || [];
+        box.innerHTML = rows.length ? `<div class="table-container"><table><thead><tr><th>Invoice</th><th>FY</th><th>Status</th><th>Updated</th><th></th></tr></thead><tbody>${rows.map(r => `<tr><td>${h(r.invoice_no)}</td><td>${h(r.fy)}</td><td>${h(r.status)}</td><td>${h(r.updated_at)}</td><td><button class="btn btn-secondary btn-sm" onclick="submitCbmsUI(${r.invoice_id})">Submit</button></td></tr>`).join('')}</tbody></table></div>` : '<div style="color:var(--text-light)">No queued invoices yet.</div>';
+    }
+
+    window.queueCbmsUI = async function () {
+        const id = Number(document.getElementById('cbmsSaleId')?.value || 0);
+        const res = await window.api.queueCbmsInvoice(id);
+        if (res && res.success) { refreshCbmsUI(); }
+        else if (typeof showToast === 'function') showToast('Error: ' + (res && res.error || 'Could not queue'), 'error');
+    };
+    window.submitCbmsUI = async function (id) {
+        const res = await window.api.submitCbmsInvoice(id);
+        if (res && res.success) { if (typeof showToast === 'function') showToast(res.data.message || res.data.status); refreshCbmsUI(); }
+        else if (typeof showToast === 'function') showToast('Error: ' + (res && res.error || 'Submission failed'), 'error');
+    };
+    window.exportCbmsUI = async function () {
+        const out = document.getElementById('cbmsResult');
+        if (!out) return;
+        const res = await window.api.exportCbmsBatch({ from_date: document.getElementById('cbmsFrom')?.value || '', to_date: document.getElementById('cbmsTo')?.value || '' });
+        if (!res || !res.success) { out.innerHTML = `<div class="error">${h(res && res.error || 'Export failed')}</div>`; return; }
+        const batch = res.data || [];
+        out.innerHTML = `<p><strong>${batch.length}</strong> invoice(s) in the export batch.</p>` + (batch.length ? `<textarea class="form-control" rows="10" readonly>${h(JSON.stringify(batch, null, 2))}</textarea>` : '');
+    };
+
+    window.saveStatutorySettingsUI = async function () {
+        const res = await window.api.saveStatutorySettings({
+            vat_registered: document.getElementById('stVatRegistered')?.value,
+            vat_number: document.getElementById('stVatNumber')?.value,
+            seller_pan: document.getElementById('stSellerPan')?.value,
+            default_vat_rate: document.getElementById('stDefaultRate')?.value,
+            invoice_footer: document.getElementById('stFooter')?.value,
+            cbms_enabled: document.getElementById('stCbmsEnabled')?.value,
+            cbms_url: document.getElementById('stCbmsUrl')?.value,
+            cbms_api_key: document.getElementById('stCbmsKey')?.value
+        });
+        if (res && res.success) {
+            S.settings = res.data;
+            if (typeof showToast === 'function') showToast('Statutory settings saved');
+        } else if (typeof showToast === 'function') showToast('Error: ' + (res && res.error || 'Could not save'), 'error');
+    };
+
+    window.renderStatutoryCompliance = renderStatutoryCompliance;
+    window.statutoryTab = statutoryTab;
+})();

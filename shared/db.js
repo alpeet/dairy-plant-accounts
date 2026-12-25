@@ -1527,6 +1527,89 @@ function runMigrations(db) {
         console.log('Migration 44 (multi-account bank schema) skipped:', e44.message);
     }
 
+    // Migration 45: statutory document control. Additive and idempotent.
+    // Adds the controlled document sequence, cancellation register, print log,
+    // issued-document status columns and an append-only audit_log guard.
+    // No historical invoice or receipt number is rewritten.
+    try {
+        const docs = require('./operations/documents');
+        docs.ensureDocumentTables(db);
+
+        const ensureColumn = (table, col, ddl) => {
+            const cols = db.prepare(`PRAGMA table_info(${table})`).all().map(c => c.name);
+            if (!cols.includes(col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${ddl}`);
+        };
+        for (const table of ['sales', 'payments']) {
+            ensureColumn(table, 'doc_status', "doc_status TEXT NOT NULL DEFAULT 'issued'");
+            ensureColumn(table, 'issued_at', "issued_at TEXT DEFAULT ''");
+            ensureColumn(table, 'issued_by', 'issued_by INTEGER DEFAULT NULL');
+            ensureColumn(table, 'cancelled_at', "cancelled_at TEXT DEFAULT ''");
+            ensureColumn(table, 'cancelled_by', 'cancelled_by INTEGER DEFAULT NULL');
+            ensureColumn(table, 'cancellation_id', 'cancellation_id INTEGER DEFAULT NULL');
+        }
+        ensureColumn('payments', 'receipt_no', "receipt_no TEXT DEFAULT ''");
+
+        db.exec(`CREATE INDEX IF NOT EXISTS idx_sales_doc_status ON sales(doc_status);
+                 CREATE INDEX IF NOT EXISTS idx_payments_doc_status ON payments(doc_status);
+                 CREATE INDEX IF NOT EXISTS idx_payments_receipt_no ON payments(receipt_no);`);
+        try {
+            db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_payments_receipt_no_unique
+                     ON payments(receipt_no)
+                     WHERE receipt_no GLOB '*-[0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9]'`);
+        } catch (e) { console.log('Migration 45: receipt number unique index skipped:', e.message); }
+
+        // Historical rows keep 'issued' status; issued_at is filled from created_at
+        // only when it is empty. Nothing else on those rows changes.
+        for (const table of ['sales', 'payments']) {
+            try {
+                db.prepare(`UPDATE ${table} SET issued_at = created_at
+                            WHERE (issued_at IS NULL OR issued_at = '') AND created_at IS NOT NULL`).run();
+            } catch (e) { /* column may differ in test DBs */ }
+        }
+
+        // Seed the controlled sequence from the last INV number already used per
+        // fiscal year. Existing numbers stay exactly as they are.
+        try {
+            const rows = db.prepare("SELECT invoice_no FROM sales WHERE invoice_no GLOB 'INV-[0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9]'").all();
+            const maxByFy = new Map();
+            for (const r of rows) {
+                const m = String(r.invoice_no).match(/^INV-(\d{4})-(\d+)$/);
+                if (!m) continue;
+                const seq = parseInt(m[2], 10);
+                if (!maxByFy.has(m[1]) || seq > maxByFy.get(m[1])) maxByFy.set(m[1], seq);
+            }
+            for (const [fy, maxSeq] of maxByFy) {
+                const cur = db.prepare("SELECT next_no FROM document_sequences WHERE doc_type='sales_invoice' AND fy=? AND outlet='MAIN'").get(fy);
+                const next = maxSeq + 1;
+                if (!cur) {
+                    db.prepare("INSERT INTO document_sequences (doc_type, fy, outlet, next_no) VALUES ('sales_invoice', ?, 'MAIN', ?)").run(fy, next);
+                } else if (cur.next_no <= maxSeq) {
+                    db.prepare("UPDATE document_sequences SET next_no = ? WHERE doc_type='sales_invoice' AND fy=? AND outlet='MAIN'").run(next, fy);
+                }
+            }
+        } catch (e) { console.log('Migration 45: sequence seed skipped:', e.message); }
+
+        // Append-only audit log: block UPDATE and DELETE at the database layer.
+        db.exec(`CREATE TRIGGER IF NOT EXISTS audit_log_no_update
+                 BEFORE UPDATE ON audit_log
+                 BEGIN SELECT RAISE(ABORT, 'audit_log is append-only and cannot be changed'); END;
+                 CREATE TRIGGER IF NOT EXISTS audit_log_no_delete
+                 BEFORE DELETE ON audit_log
+                 BEGIN SELECT RAISE(ABORT, 'audit_log is append-only and cannot be deleted'); END;`);
+    } catch (e45) {
+        console.log('Migration 45 (statutory document control) skipped:', e45.message);
+    }
+
+    // Migration 46: remaining statutory modules — VAT tax invoice columns,
+    // product tax categories, credit/debit notes, TDS, fixed assets,
+    // attachments and the CBMS export/submission queue. Additive and idempotent.
+    try {
+        const statutorySchema = require('./operations/statutory_schema');
+        statutorySchema.ensureStatutorySchema(db);
+    } catch (e46) {
+        console.log('Migration 46 (statutory modules) skipped:', e46.message);
+    }
+
     // Backfill any parties that are still missing party_code (runs every startup)
     // This catches parties created by seed scripts, imports, or initial bulk inserts
     try {

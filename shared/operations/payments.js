@@ -24,6 +24,7 @@
  */
 
 const { logAudit } = require('./audit');
+const documents = require('./documents');
 const accounting = require('./accounting');
 const accountingDates = require('./accounting_dates');
 const round2 = accounting.round2;
@@ -65,16 +66,24 @@ function savePayment(db, payment) {
         date: payment.date,
         accounting_date: payment.accounting_date
     });
+    if (payment.receipt_no && String(payment.receipt_no).toUpperCase() !== 'AUTO') {
+        throw new Error('Receipt and voucher numbers are assigned by the system and cannot be typed manually');
+    }
     const trx = db.transaction(() => {
         const transactionType = normalizeTransactionType(payment.transaction_type);
+        // Separate controlled series: receipts, payments and advances never mix.
+        const docType = payment.type === 'receipt' ? 'cash_receipt'
+            : (payment.type === 'payment' ? 'payment_voucher' : 'advance_receipt');
+        const receiptNo = documents.takeDocumentNo(db, docType, dates.date);
         const result = db.prepare(
-            "INSERT INTO payments (party_id, date, accounting_date, accounting_date_source, type, transaction_type, amount, mode, reference_type, reference_id, notes, bank_account, bank_reference) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+            "INSERT INTO payments (party_id, date, accounting_date, accounting_date_source, type, transaction_type, amount, mode, reference_type, reference_id, notes, bank_account, bank_reference, receipt_no, doc_status, issued_at, issued_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'issued', datetime('now','localtime'), ?)"
         ).run(
             payment.party_id, dates.date, dates.accounting_date, dates.source,
             payment.type, transactionType, payment.amount,
             payment.mode, payment.reference_type || '',
             payment.reference_id || null, payment.notes || '',
-            payment.bank_account || '', payment.bank_reference || ''
+            payment.bank_account || '', payment.bank_reference || '',
+            receiptNo, payment.created_by || null
         );
         const paymentId = result.lastInsertRowid;
 
@@ -105,8 +114,8 @@ function savePayment(db, payment) {
         // No payment operation is allowed to create or link bank rows.
         const bank_txn_id = null;
 
-        logAudit(db, 'payments', paymentId, 'create', null, { ...payment, transaction_type: transactionType }, payment.created_by);
-        return { id: paymentId, transaction_type: transactionType, bank_txn_id };
+        logAudit(db, 'payments', paymentId, 'create', null, { ...payment, transaction_type: transactionType, receipt_no: receiptNo, doc_status: 'issued' }, payment.created_by);
+        return { id: paymentId, receipt_no: receiptNo, transaction_type: transactionType, bank_txn_id };
     });
     return trx();
 }
@@ -346,52 +355,72 @@ function listPayments(db, { party_id, from_date, to_date, transaction_type } = {
 }
 
 /**
- * Delete a payment record and its associated ledger entries.
- * For farmer milk-collection payments, also reverts collection statuses back to 'pending'.
+ * Cancel an issued receipt/payment. The row and its controlled number stay in
+ * the register with doc_status = 'cancelled'; ledger legs are reversed and a
+ * cancellation record (reason, user, time) is written.
  */
-function deletePayment(db, id) {
+function cancelPayment(db, id, options = {}) {
     const payment = db.prepare("SELECT * FROM payments WHERE id = ?").get(id);
     if (!payment) throw new Error('Payment not found');
+    if (payment.doc_status === 'cancelled') throw new Error(`Document ${payment.receipt_no || '#' + id} is already cancelled`);
+    const reasonCode = options.reason_code || options.reasonCode || '';
+    const reasonText = options.reason_text || options.reasonText || '';
+    const changedBy = options.changedBy || options.changed_by || null;
 
     // An advance already applied to a bill is part of that bill's settlement:
-    // deleting the payment would leave the bill paid by nothing. Refuse until
-    // the allocation is removed.
+    // cancelling the payment would leave the bill settled by nothing. Refuse
+    // until the allocation is removed.
     ensureAdvanceAllocations(db);
     const allocations = db.prepare(
         'SELECT COUNT(*) AS n FROM advance_allocations WHERE advance_payment_id = ?'
     ).get(id).n;
     if (allocations > 0) {
-        throw new Error(`This advance is already applied to ${allocations} bill(s). Remove the allocation before deleting it.`);
+        throw new Error(`This advance is already applied to ${allocations} bill(s). Remove the allocation before cancelling it.`);
     }
 
     const trx = db.transaction(() => {
-        // If this payment is linked to milk collections, revert their status
         if (payment.reference_type === 'milk_collection') {
-            // Revert milk collection statuses for this party on this date
             db.prepare(
                 `UPDATE milk_collections SET status = 'pending', updated_at = datetime('now','localtime')
                  WHERE party_id = ? AND date = ? AND status = 'paid'`
             ).run(payment.party_id, payment.date);
         }
 
-        // Delete every ledger leg associated with this payment (including
-        // advance/loan journal legs, which are not payment_received/made).
+        // Remove every active ledger leg associated with this payment.
         db.prepare(
             "DELETE FROM ledger_entries WHERE reference_type IN ('payment_made', 'payment_received', 'adjustment', 'advance') AND reference_id = ?"
         ).run(id);
 
-        // Undo the settlement counter on the purchase/expense this payment
-        // settled — the bill itself stays, only its outstanding grows back.
         reverseSettlement(db, payment);
 
-        // Delete the payment record
-        db.prepare("DELETE FROM payments WHERE id = ?").run(id);
+        const docType = payment.type === 'receipt' ? 'cash_receipt'
+            : (payment.type === 'payment' ? 'payment_voucher' : 'advance_receipt');
+        const cancel = documents.recordCancellation(db, {
+            docType, docId: id, docNo: payment.receipt_no || '', date: payment.date,
+            reasonCode, reasonText, cancelledBy: changedBy, approvedBy: options.approved_by || null,
+            reversalRef: `Ledger reversed for ${payment.receipt_no || ('payment #' + id)}`, adjustmentStatus: 'reversed'
+        });
 
-        // Standalone bank records are deliberately untouched by payment deletion.
-
-        return { deleted: true };
+        db.prepare("UPDATE payments SET doc_status = 'cancelled', cancelled_at = datetime('now','localtime'), cancelled_by = ?, cancellation_id = ? WHERE id = ?")
+            .run(changedBy, cancel.id, id);
+        logAudit(db, 'payments', id, 'update', payment, { ...payment, doc_status: 'cancelled', cancellation_id: cancel.id, reason_code: cancel.reason.code, reason_text: cancel.reason.text }, changedBy);
+        logAudit(db, 'document_cancellations', cancel.id, 'create', null, { doc_type: docType, doc_id: id, doc_no: payment.receipt_no || '', reason_code: cancel.reason.code, reason_text: cancel.reason.text }, changedBy);
+        // Standalone bank records are deliberately untouched by payment cancellation.
+        return { cancelled: true, id, receipt_no: payment.receipt_no || '', cancellation_id: cancel.id };
     });
     return trx();
+}
+
+/**
+ * Old delete endpoint. Issued receipts/payments are never physically deleted:
+ * this is a controlled cancellation and requires a reason.
+ */
+function deletePayment(db, id, options = {}) {
+    const opts = (options && typeof options === 'object') ? options : { reason_code: options };
+    if (!opts.reason_code && !opts.reasonCode) {
+        throw new Error('Issued receipts and payments cannot be deleted. Use Cancel with a documented reason.');
+    }
+    return cancelPayment(db, id, opts);
 }
 
 /**
@@ -401,6 +430,15 @@ function deletePayment(db, id) {
 function updatePayment(db, data) {
     const existing = db.prepare("SELECT * FROM payments WHERE id = ?").get(data.id);
     if (!existing) throw new Error('Payment not found');
+    if (existing.doc_status === 'cancelled') throw new Error('A cancelled receipt/payment is read-only');
+    const actorId = data.changed_by || data.created_by || null;
+    const actor = actorId ? db.prepare('SELECT id, role FROM users WHERE id = ?').get(actorId) : null;
+    if (!actor || !['admin', 'accountant'].includes(actor.role)) {
+        throw new Error('Only an administrator or accountant can correct an issued receipt or payment');
+    }
+    if (!String(data.correction_reason || '').trim() || String(data.correction_reason).trim().length < 3) {
+        throw new Error('A correction reason is required to change an issued receipt or payment');
+    }
 
     const trx = db.transaction(() => {
         const newType = data.transaction_type !== undefined
@@ -454,6 +492,7 @@ module.exports = {
     savePayment,
     listPayments,
     deletePayment,
+    cancelPayment,
     updatePayment,
     postPaymentLedger,
     normalizeTransactionType,

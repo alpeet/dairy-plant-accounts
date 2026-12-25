@@ -84,13 +84,14 @@ async function renderSales() {
                                     <td class="text-right">${formatCurrency(s.grand_total)}</td>
                                     <td class="text-right" title="Money actually received against this invoice (from receipt transactions)">${formatCurrency(s.received_amount != null ? s.received_amount : s.paid_amount)}</td>
                                     <td class="text-right" style="color:${(s.outstanding_amount || 0) > 0 ? 'var(--danger)' : 'var(--accent)'}">${formatCurrency(s.outstanding_amount != null ? s.outstanding_amount : (s.grand_total - s.paid_amount))}</td>
-                                    <td>${statusBadge(s.status)}</td>
+                                    <td>${s.doc_status === 'cancelled' ? '<span class="badge badge-danger">Cancelled</span>' : statusBadge(s.status)}</td>
                                     <td>${statusBadge(s.payment_mode)}</td>
                                     <td>${typeof waStatusBadge === 'function' ? waStatusBadge(s.whatsapp_status) : '-'}</td>
                                     <td class="actions">
                                         <button class="btn btn-info btn-sm" onclick="viewSaleDetail(${s.id})" title="View">👁</button>
-                                        <button class="btn btn-primary btn-sm" onclick="editSale(${s.id})" title="Edit">✏️</button>
-                                        <button class="btn btn-danger btn-sm" onclick="deleteSale(${s.id})" title="Delete">🗑</button>
+                                        ${s.doc_status === 'cancelled' ? '' : `
+                                        <button class="btn btn-primary btn-sm" onclick="editSale(${s.id})" title="Correct (admin/accountant)">✏️</button>
+                                        <button class="btn btn-danger btn-sm" onclick="cancelSaleUI(${s.id})" title="Cancel invoice with reason">🚫</button>`}
                                     </td>
                                 </tr>
                             `).join('')
@@ -164,7 +165,7 @@ async function showSaleForm(saleId = null) {
                 <div class="form-row">
                     <div class="form-group">
                         <label>Invoice No</label>
-                        <input type="text" class="form-control" name="invoice_no" value="${escapeHtml(sale ? sale.invoice_no : '')}" placeholder="Auto — next number of this fiscal year" title="Leave blank to let the server assign the next sequential invoice number">
+                        <input type="text" class="form-control" name="invoice_no" value="${escapeHtml(sale ? sale.invoice_no : '')}" placeholder="Assigned automatically on save" title="The server assigns the next sequential invoice number of this fiscal year" readonly style="background:#f5f5f5">
                     </div>
                     <div class="form-group">
                         <label>Date</label>
@@ -269,6 +270,11 @@ async function showSaleForm(saleId = null) {
                             <label>Notes</label>
                             <textarea class="form-control" name="notes">${escapeHtml(sale ? sale.notes : '')}</textarea>
                         </div>
+                        ${isEdit ? `<div class="form-group">
+                            <label>Correction Reason (required for an issued invoice)</label>
+                            <input type="text" class="form-control" name="correction_reason" placeholder="Why is this issued invoice being corrected?" required>
+                            <small style="color:var(--text-light);font-size:11px">Only an administrator or accountant can correct an issued invoice. The invoice number cannot change.</small>
+                        </div>` : ''}
                     </div>
                 </div>
             </form>
@@ -499,8 +505,13 @@ async function saveSale(saleId) {
         paid_amount: parseFloat(formData.get('paid_amount') || 0),
         payment_mode: formData.get('payment_mode'),
         status: formData.get('status'),
-        notes: formData.get('notes')
+        notes: formData.get('notes'),
+        correction_reason: formData.get('correction_reason') || ''
     };
+    if (saleId && !String(saleData.correction_reason || '').trim()) {
+        showToast('Enter a correction reason to change an issued invoice', 'error');
+        return;
+    }
 
     const result = await window.api.saveSale(saleData);
     if (result.success) {
@@ -608,37 +619,103 @@ async function viewSaleDetail(id) {
 // Edit Sale
 // ============================================================
 async function editSale(id) {
+    const r = await window.api.getSale(id);
+    if (r.success && r.data && r.data.doc_status === 'cancelled') {
+        showToast('Cancelled invoices are read-only', 'error');
+        return;
+    }
     showSaleForm(id);
 }
 
 // ============================================================
-// Delete Sale
+// Cancel Sale (issued invoices are never deleted)
 // ============================================================
-async function deleteSale(id) {
+const SALE_CANCEL_REASONS = [
+    ['customer_cancelled', 'Customer cancelled order before completion'],
+    ['incorrect_customer', 'Incorrect customer details'],
+    ['incorrect_quantity_rate', 'Incorrect quantity or rate'],
+    ['duplicate_invoice', 'Duplicate invoice creation'],
+    ['wrong_product', 'Wrong product entered'],
+    ['printing_error', 'Printing or technical error'],
+    ['payment_not_completed', 'Payment or transaction not completed'],
+    ['other', 'Other documented reason']
+];
+
+async function cancelSaleUI(id) {
     const result = await window.api.getSale(id);
     if (!result.success || !result.data) return;
+    const s = result.data;
+    showModal(`
+        <div class="modal-header">
+            <h2>Cancel Invoice ${escapeHtml(s.invoice_no)}</h2>
+            <button class="close-btn" onclick="closeModal()">&times;</button>
+        </div>
+        <div class="modal-body">
+            <p style="font-size:13px;color:var(--text-light)">The invoice and its number stay in the register as Cancelled. Stock and ledger effects are reversed. This cannot be undone.</p>
+            <div class="form-group">
+                <label>Reason *</label>
+                <select class="form-control" id="saleCancelReasonCode">
+                    ${SALE_CANCEL_REASONS.map(([code, label]) => `<option value="${code}">${escapeHtml(label)}</option>`).join('')}
+                </select>
+            </div>
+            <div class="form-group">
+                <label>Remarks *</label>
+                <textarea class="form-control" id="saleCancelReasonText" placeholder="Explain the cancellation"></textarea>
+            </div>
+        </div>
+        <div class="modal-footer">
+            <button class="btn btn-secondary" onclick="closeModal()">Close</button>
+            <button class="btn btn-danger" onclick="submitCancelSale(${s.id})">Cancel Invoice</button>
+        </div>
+    `);
+}
 
-    const confirmed = await confirmAction(
-        `Delete invoice ${result.data.invoice_no}?`,
-        `This will reverse all stock and ledger entries for this sale.`,
-        'Yes, Delete',
-        'Cancel'
-    );
-
-    if (!confirmed) return;
-
-    const delResult = await window.api.deleteSale(id);
-    if (delResult.success) {
-        showToast('Sale deleted successfully');
+async function submitCancelSale(id) {
+    const reason_code = document.getElementById('saleCancelReasonCode')?.value || '';
+    const reason_text = document.getElementById('saleCancelReasonText')?.value || '';
+    if (reason_code === 'other' && reason_text.trim().length < 3) {
+        showToast('Explain the cancellation reason', 'error');
+        return;
+    }
+    const res = await window.api.cancelSale({ id, reason_code, reason_text });
+    if (res.success) {
+        showToast('Invoice cancelled. The number remains in the register.');
+        closeModal();
         renderSales();
     } else {
-        showToast(`Error: ${delResult.error}`, 'error');
+        showToast('Error: ' + (res.error || 'Could not cancel'), 'error');
     }
 }
+
+// Old name kept for any caller: opens the controlled cancellation dialog.
+async function deleteSale(id) { return cancelSaleUI(id); }
 
 // ============================================================
 // Print Sale
 // ============================================================
+function buildTaxInvoiceHtml(ti) {
+    if (!ti) return '';
+    const rows = (ti.vat_breakdown || []).map(b => `<tr><td>${b.rate > 0 ? b.rate + '%' : 'Exempt / Zero-rated'}</td><td class="text-right">${formatCurrency(b.taxable)}</td><td class="text-right">${formatCurrency(b.vat)}</td></tr>`).join('');
+    return `
+        <div style="margin-top:12px">
+            <table>
+                <thead><tr><th>VAT Rate</th><th class="text-right">Taxable Amount</th><th class="text-right">VAT Amount</th></tr></thead>
+                <tbody>${rows || '<tr><td colspan="3" style="text-align:center">No taxable supply</td></tr>'}</tbody>
+            </table>
+            <div class="summary">
+                <div class="summary-row"><span>Taxable Amount:</span><span>${formatCurrency(ti.taxable_amount)}</span></div>
+                <div class="summary-row"><span>Exempt / Zero-rated:</span><span>${formatCurrency(ti.exempt_amount)}</span></div>
+                <div class="summary-row"><span>VAT Amount:</span><span>${formatCurrency(ti.vat_amount)}</span></div>
+                <div class="summary-row" style="font-weight:700"><span>Amount in Words:</span><span>${escapeHtml(ti.amount_in_words)}</span></div>
+            </div>
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-top:10px">
+                <div style="font-size:11px">${ti.is_tax_invoice ? 'VAT Tax Invoice' : 'Invoice'} — QR: internal invoice verification payload</div>
+                <div style="width:110px">${ti.qr_svg || ''}</div>
+            </div>
+            ${ti.footer ? `<p style="font-size:11px">${escapeHtml(ti.footer)}</p>` : ''}
+        </div>`;
+}
+
 async function printSale(id) {
     const result = await window.api.getSale(id);
     if (!result.success || !result.data) return;
@@ -648,13 +725,30 @@ async function printSale(id) {
     const businessName = settings.business_name || 'Prarambha Account & Stock Management';
     const businessAddress = settings.business_address || '';
     const businessPhone = settings.business_phone || '';
+    let printInfo = { print_label: 'ORIGINAL', print_seq: 1 };
+    try {
+        if (window.api.logDocumentPrint) {
+            const pr = await window.api.logDocumentPrint({ doc_type: 'sales_invoice', doc_id: s.id, doc_no: s.invoice_no, output_kind: 'print' });
+            if (pr && pr.success && pr.data) printInfo = pr.data;
+        }
+    } catch (e) { /* print log never blocks printing */ }
+
+    let taxInv = null;
+    try {
+        if (window.api.getTaxInvoice) {
+            const ti = await window.api.getTaxInvoice({ id: s.id });
+            if (ti && ti.success && ti.data) taxInv = ti.data;
+        }
+    } catch (e) { taxInv = null; }
 
     const html = `
         <div class="header">
             <h1>${escapeHtml(businessName)}</h1>
             <p>${escapeHtml(businessAddress)}</p>
             <p>${escapeHtml(businessPhone)}</p>
-            <h2 style="margin-top:10px;font-size:16px">SALE INVOICE</h2>
+            <h2 style="margin-top:10px;font-size:16px">${taxInv && taxInv.is_tax_invoice ? 'TAX INVOICE' : 'SALE INVOICE'}</h2>
+            ${taxInv ? `<p style="font-size:11px">Seller PAN: ${escapeHtml(taxInv.seller.pan || '-')} | VAT No: ${escapeHtml(taxInv.seller.vat_no || '-')}</p>` : ''}
+            <p style="font-size:11px;font-weight:700">${escapeHtml(printInfo.print_label || 'ORIGINAL')} — Print ${printInfo.print_seq || 1}</p>
         </div>
         <div style="display:flex;justify-content:space-between;margin:10px 0">
             <div>
@@ -665,6 +759,7 @@ async function printSale(id) {
                 <p><strong>Party:</strong> ${escapeHtml(s.party_name)}</p>
                 <p>${escapeHtml(s.party_address || '')}</p>
                 <p>${escapeHtml(s.party_phone || '')}</p>
+                ${taxInv && taxInv.buyer.pan ? `<p><strong>Buyer PAN:</strong> ${escapeHtml(taxInv.buyer.pan)}</p>` : ''}
             </div>
         </div>
         <table>
@@ -699,6 +794,7 @@ async function printSale(id) {
             <div class="summary-row"><span>Status:</span><span>${s.status.toUpperCase()}</span></div>
         </div>
         ${s.notes ? `<p><strong>Notes:</strong> ${escapeHtml(s.notes)}</p>` : ''}
+        ${buildTaxInvoiceHtml(taxInv)}
         <div class="footer">
             <div>Printed: ${new Date().toLocaleDateString('en-IN')} ${new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}</div>
             <div class="signature">Authorized Signature</div>
@@ -720,23 +816,41 @@ async function exportSalePDF(id) {
     const businessName = settings.business_name || 'Prarambha Account & Stock Management';
     const businessAddress = settings.business_address || '';
     const businessPhone = settings.business_phone || '';
+    let printInfo = { print_label: 'ORIGINAL', print_seq: 1 };
+    try {
+        if (window.api.logDocumentPrint) {
+            const pr = await window.api.logDocumentPrint({ doc_type: 'sales_invoice', doc_id: s.id, doc_no: s.invoice_no, output_kind: 'pdf' });
+            if (pr && pr.success && pr.data) printInfo = pr.data;
+        }
+    } catch (e) { /* print log never blocks PDF */ }
+
+    let taxInv = null;
+    try {
+        if (window.api.getTaxInvoice) {
+            const ti = await window.api.getTaxInvoice({ id: s.id });
+            if (ti && ti.success && ti.data) taxInv = ti.data;
+        }
+    } catch (e) { taxInv = null; }
 
     const html = `
         <div class="header">
             <h1>${escapeHtml(businessName)}</h1>
             <p>${escapeHtml(businessAddress)} | ${escapeHtml(businessPhone)}</p>
-            <h2 style="margin-top:10px;font-size:16px">SALE INVOICE</h2>
+            <h2 style="margin-top:10px;font-size:16px">${taxInv && taxInv.is_tax_invoice ? 'TAX INVOICE' : 'SALE INVOICE'}</h2>
+            ${taxInv ? `<p style="font-size:11px">Seller PAN: ${escapeHtml(taxInv.seller.pan || '-')} | VAT No: ${escapeHtml(taxInv.seller.vat_no || '-')}</p>` : ''}
+            <p style="font-size:11px;font-weight:700">${escapeHtml(printInfo.print_label || 'ORIGINAL')} — Print ${printInfo.print_seq || 1}</p>
         </div>
         <div style="display:flex;justify-content:space-between;margin:10px 0">
             <div>
                 <p><strong>Invoice No:</strong> ${escapeHtml(s.invoice_no)}</p>
                 <p><strong>Date:</strong> ${formatDate(s.date)}</p>
-                <p><strong>Status:</strong> ${s.status.toUpperCase()}</p>
+                <p><strong>Status:</strong> ${(s.doc_status === 'cancelled' ? 'CANCELLED' : s.status).toUpperCase()}</p>
             </div>
             <div>
                 <p><strong>Party:</strong> ${escapeHtml(s.party_name)}</p>
                 <p>${escapeHtml(s.party_address || '')}</p>
                 <p>${escapeHtml(s.party_phone || '')}</p>
+                ${taxInv && taxInv.buyer.pan ? `<p><strong>Buyer PAN:</strong> ${escapeHtml(taxInv.buyer.pan)}</p>` : ''}
             </div>
         </div>
         <table>
@@ -769,6 +883,7 @@ async function exportSalePDF(id) {
             <div class="summary-row" style="font-weight:700;font-size:14px"><span>Grand Total:</span><span>${formatCurrency(s.grand_total)}</span></div>
             <div class="summary-row"><span>Paid:</span><span>${formatCurrency(s.paid_amount)}</span></div>
         </div>
+        ${buildTaxInvoiceHtml(taxInv)}
         <div class="footer">
             <div>Generated: ${new Date().toLocaleDateString('en-IN')} ${new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}</div>
             <div class="signature">Authorized Signature</div>
@@ -854,6 +969,8 @@ window.resetSaleFilter = resetSaleFilter;
 window.viewSaleDetail = viewSaleDetail;
 window.editSale = editSale;
 window.deleteSale = deleteSale;
+window.cancelSaleUI = cancelSaleUI;
+window.submitCancelSale = submitCancelSale;
 window.printSale = printSale;
 window.exportSalePDF = exportSalePDF;
 window.saveSale = saveSale;

@@ -1331,8 +1331,149 @@ app.post('/api/sales/save', requireRole('operator'), (req, res) => {
     res.json(safeRun(() => ops.saveSale(db, { ...req.body, created_by: req.user?.id || null })));
 });
 
-app.post('/api/sales/delete', requireRole('operator'), (req, res) => {
-    res.json(safeRun(() => ops.deleteSale(db, req.body.id, req.user?.id)));
+app.post('/api/sales/delete', requireRole('accountant'), (req, res) => {
+    res.json(safeRun(() => ops.deleteSale(db, req.body.id, req.user?.id, req.body || {})));
+});
+
+app.post('/api/sales/cancel', requireRole('accountant'), (req, res) => {
+    res.json(safeRun(() => ops.cancelSale(db, req.body.id, { ...(req.body || {}), changedBy: req.user?.id || null, approved_by: req.user?.id || null })));
+});
+
+// ──────────────────────────────────────────────────────────────
+// Billing & Voucher Control (numbering, cancellation, print log)
+// ──────────────────────────────────────────────────────────────
+app.post('/api/documents/sequence-register', requireRole('staff'), (req, res) => {
+    res.json(safeRun(() => ops.getSequenceRegister(db, req.body || {})));
+});
+
+app.post('/api/documents/billing-dashboard', requireRole('staff'), (req, res) => {
+    res.json(safeRun(() => ops.getBillingControlDashboard(db, req.body || {})));
+});
+
+app.post('/api/documents/peek-number', requireRole('staff'), (req, res) => {
+    res.json(safeRun(() => ops.peekDocumentNo(db, req.body.doc_type, req.body.fy, req.body.outlet)));
+});
+
+app.post('/api/documents/print-log', requireRole('staff'), (req, res) => {
+    res.json(safeRun(() => ops.logDocumentPrint(db, { ...(req.body || {}), userId: req.user?.id || null })));
+});
+
+app.post('/api/documents/print-history', requireRole('staff'), (req, res) => {
+    res.json(safeRun(() => ops.getPrintHistory(db, req.body || {})));
+});
+
+app.post('/api/documents/cancellations', requireRole('staff'), (req, res) => {
+    res.json(safeRun(() => ops.listCancellations(db, req.body || {})));
+});
+
+// ──────────────────────────────────────────────────────────────
+// Statutory compliance: VAT tax invoice, returns, general ledger,
+// TDS, fixed assets, attachments, CBMS
+// ──────────────────────────────────────────────────────────────
+app.post('/api/tax-invoice/get', requireRole('staff'), (req, res) => {
+    res.json(safeRun(() => ops.getTaxInvoice(db, req.body && req.body.id)));
+});
+app.post('/api/statutory/settings-get', requireRole('staff'), (req, res) => {
+    res.json(safeRun(() => ops.getStatutorySettings(db)));
+});
+app.post('/api/statutory/settings-save', requireRole('accountant'), (req, res) => {
+    res.json(safeRun(() => ops.saveStatutorySettings(db, { ...(req.body || {}), changed_by: req.user?.id || null })));
+});
+
+app.post('/api/credit-notes/list', requireRole('staff'), (req, res) => {
+    res.json(safeRun(() => ops.listCreditNotes(db, req.body || {})));
+});
+app.post('/api/credit-notes/get', requireRole('staff'), (req, res) => {
+    res.json(safeRun(() => ops.getCreditNote(db, req.body.id)));
+});
+app.post('/api/credit-notes/save', requireRole('operator'), (req, res) => {
+    res.json(safeRun(() => ops.saveCreditNote(db, { ...(req.body || {}), created_by: req.user?.id || null })));
+});
+app.post('/api/credit-notes/cancel', requireRole('accountant'), (req, res) => {
+    res.json(safeRun(() => ops.cancelCreditNote(db, req.body.id, { ...(req.body || {}), changedBy: req.user?.id || null })));
+});
+
+app.post('/api/general-ledger/journal', requireRole('staff'), (req, res) => {
+    res.json(safeRun(() => ops.getJournal(db, req.body || {})));
+});
+app.post('/api/general-ledger/trial-balance', requireRole('staff'), (req, res) => {
+    res.json(safeRun(() => ops.getTrialBalance(db, req.body || {})));
+});
+app.post('/api/general-ledger/balance-sheet', requireRole('staff'), (req, res) => {
+    res.json(safeRun(() => ops.getBalanceSheet(db, req.body || {})));
+});
+app.post('/api/general-ledger/cash-flow', requireRole('staff'), (req, res) => {
+    res.json(safeRun(() => ops.getCashFlowStatement(db, req.body || {})));
+});
+
+app.post('/api/tds/list', requireRole('staff'), (req, res) => {
+    res.json(safeRun(() => ops.listTds(db, req.body || {})));
+});
+app.post('/api/tds/record', requireRole('accountant'), (req, res) => {
+    res.json(safeRun(() => ops.recordTds(db, { ...(req.body || {}), created_by: req.user?.id || null })));
+});
+app.post('/api/tds/delete', requireRole('accountant'), (req, res) => {
+    res.json(safeRun(() => ops.deleteTds(db, req.body.id, req.user?.id || null)));
+});
+app.post('/api/tds/report', requireRole('staff'), (req, res) => {
+    res.json(safeRun(() => ops.getTdsReport(db, req.body || {})));
+});
+
+app.post('/api/fixed-assets/list', requireRole('staff'), (req, res) => {
+    res.json(safeRun(() => ops.listFixedAssets(db, req.body || {})));
+});
+app.post('/api/fixed-assets/get', requireRole('staff'), (req, res) => {
+    res.json(safeRun(() => ops.getFixedAsset(db, req.body.id)));
+});
+app.post('/api/fixed-assets/save', requireRole('accountant'), (req, res) => {
+    res.json(safeRun(() => ops.saveFixedAsset(db, { ...(req.body || {}), created_by: req.user?.id || null, changed_by: req.user?.id || null })));
+});
+app.post('/api/fixed-assets/dispose', requireRole('accountant'), (req, res) => {
+    res.json(safeRun(() => ops.disposeFixedAsset(db, req.body.id, { ...(req.body || {}), changedBy: req.user?.id || null })));
+});
+app.post('/api/fixed-assets/report', requireRole('staff'), (req, res) => {
+    res.json(safeRun(() => ops.getFixedAssetReport(db, req.body || {})));
+});
+app.post('/api/fixed-assets/schedule', requireRole('staff'), (req, res) => {
+    const id = req.body && req.body.id;
+    res.json(safeRun(() => ops.getDepreciationSchedule(db.prepare('SELECT * FROM fixed_assets WHERE id = ?').get(id) || {})));
+});
+
+app.post('/api/attachments/list', requireRole('staff'), (req, res) => {
+    res.json(safeRun(() => ops.listAttachments(db, req.body || {})));
+});
+app.post('/api/attachments/save', requireRole('operator'), (req, res) => {
+    res.json(safeRun(() => ops.saveAttachment(db, { ...(req.body || {}), uploaded_by: req.user?.id || null })));
+});
+app.post('/api/attachments/get', requireRole('staff'), (req, res) => {
+    res.json(safeRun(() => ops.readAttachment(db, req.body.id)));
+});
+app.post('/api/attachments/delete', requireRole('accountant'), (req, res) => {
+    res.json(safeRun(() => ops.deleteAttachment(db, req.body.id, req.user?.id || null)));
+});
+
+app.post('/api/cbms/payload', requireRole('staff'), (req, res) => {
+    res.json(safeRun(() => ops.buildCbmsPayload(db, req.body.id)));
+});
+app.post('/api/cbms/queue', requireRole('operator'), (req, res) => {
+    res.json(safeRun(() => ops.queueCbmsInvoice(db, req.body.id, req.user?.id || null)));
+});
+app.post('/api/cbms/submit', requireRole('accountant'), async (req, res) => {
+    try {
+        const data = await ops.submitCbmsInvoice(db, req.body.id, { userId: req.user?.id || null });
+        res.json({ success: true, data });
+    } catch (e) {
+        res.json({ success: false, error: e.message });
+    }
+});
+app.post('/api/cbms/list', requireRole('staff'), (req, res) => {
+    res.json(safeRun(() => ops.listCbmsSubmissions(db, req.body || {})));
+});
+app.post('/api/cbms/export', requireRole('staff'), (req, res) => {
+    res.json(safeRun(() => ops.exportCbmsBatch(db, req.body || {})));
+});
+app.post('/api/cbms/update-status', requireRole('accountant'), (req, res) => {
+    res.json(safeRun(() => ops.updateCbmsStatus(db, req.body.invoice_id, req.body.status, req.body.response || '', req.user?.id || null)));
 });
 
 // ──────────────────────────────────────────────────────────────
@@ -1617,8 +1758,12 @@ app.post('/api/payments/list', (req, res) => {
     res.json(safeRun(() => ops.listPayments(db, req.body || {})));
 });
 
-app.post('/api/payments/delete', requireRole('operator'), (req, res) => {
-    res.json(safeRun(() => ops.deletePayment(db, req.body.id)));
+app.post('/api/payments/delete', requireRole('accountant'), (req, res) => {
+    res.json(safeRun(() => ops.deletePayment(db, req.body.id, { ...(req.body || {}), changedBy: req.user?.id || null })));
+});
+
+app.post('/api/payments/cancel', requireRole('accountant'), (req, res) => {
+    res.json(safeRun(() => ops.cancelPayment(db, req.body.id, { ...(req.body || {}), changedBy: req.user?.id || null, approved_by: req.user?.id || null })));
 });
 
 app.post('/api/payments/update', requireRole('operator'), (req, res) => {

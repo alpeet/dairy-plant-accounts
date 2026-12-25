@@ -628,19 +628,18 @@ async function saveEditedPayment(id) {
 // Delete Farmer Payment Entry
 // ============================================================
 async function deleteFarmerPaymentEntry(id) {
-    const confirmed = await confirmAction(
-        'Delete this farmer payment?',
-        'This will remove the payment record and revert any linked milk collection statuses back to "pending". This action cannot be undone.',
-        'Yes, Delete Payment'
+    const reason = await askCancellationReason(
+        'Cancel this farmer payment?',
+        'The receipt stays in the register as Cancelled. Linked milk collection statuses go back to "pending".'
     );
-    if (!confirmed) return;
+    if (!reason) return;
 
-    const result = await window.api.deletePayment(id);
+    const result = await window.api.cancelPayment({ id, ...reason });
     if (result.success) {
-        showToast('Payment deleted and collection statuses reverted', 'success');
+        showToast('Payment cancelled and collection statuses reverted', 'success');
         renderFarmerPayments();
     } else {
-        showToast('Error: ' + (result.error || 'Failed to delete'), 'error');
+        showToast('Error: ' + (result.error || 'Failed to cancel'), 'error');
     }
 }
 

@@ -151,22 +151,44 @@ function saveProduct(db, product) {
                 }
             }
 
-            db.prepare(
-                `UPDATE products SET name=?, unit=?, category=?, opening_stock=?, reorder_level=?, rate=?, gst_rate=?, hsn_code=?, notes=?,
-                    code=?, active=?, is_stocked=?, is_saleable=?, is_purchaseable=?, is_produced=?,
-                    purchase_unit=?, sales_unit=?, stock_unit=?, purchase_factor=?, sales_factor=?, decimal_precision=?,
-                    updated_at=datetime('now','localtime') WHERE id=?`
-            ).run(
-                name, stockUnit, product.category || '',
-                product.opening_stock || 0, product.reorder_level || 0,
-                product.rate || 0, product.gst_rate || 0, product.hsn_code || '',
-                product.notes || '',
-                product.code || '', product.active === 0 ? 0 : 1,
-                product.is_stocked === 0 ? 0 : 1, product.is_saleable === 0 ? 0 : 1,
-                product.is_purchaseable === 0 ? 0 : 1, product.is_produced === 0 ? 0 : 1,
-                purchaseUnit, salesUnit, stockUnit, purchaseFactor, salesFactor, decimalPrecision,
-                product.id
-            );
+            const hasTaxCols = db.prepare('PRAGMA table_info(products)').all().some(c => c.name === 'tax_category');
+            if (hasTaxCols) {
+                db.prepare(
+                    `UPDATE products SET name=?, unit=?, category=?, opening_stock=?, reorder_level=?, rate=?, gst_rate=?, hsn_code=?, notes=?,
+                        code=?, active=?, is_stocked=?, is_saleable=?, is_purchaseable=?, is_produced=?,
+                        purchase_unit=?, sales_unit=?, stock_unit=?, purchase_factor=?, sales_factor=?, decimal_precision=?,
+                        tax_category=?, vat_rate=?, updated_at=datetime('now','localtime') WHERE id=?`
+                ).run(
+                    name, stockUnit, product.category || '',
+                    product.opening_stock || 0, product.reorder_level || 0,
+                    product.rate || 0, product.gst_rate || 0, product.hsn_code || '',
+                    product.notes || '',
+                    product.code || '', product.active === 0 ? 0 : 1,
+                    product.is_stocked === 0 ? 0 : 1, product.is_saleable === 0 ? 0 : 1,
+                    product.is_purchaseable === 0 ? 0 : 1, product.is_produced === 0 ? 0 : 1,
+                    purchaseUnit, salesUnit, stockUnit, purchaseFactor, salesFactor, decimalPrecision,
+                    product.tax_category != null ? product.tax_category : (oldProduct.tax_category || ''),
+                    product.vat_rate != null && product.vat_rate !== '' ? Number(product.vat_rate) : (oldProduct.vat_rate || 0),
+                    product.id
+                );
+            } else {
+                db.prepare(
+                    `UPDATE products SET name=?, unit=?, category=?, opening_stock=?, reorder_level=?, rate=?, gst_rate=?, hsn_code=?, notes=?,
+                        code=?, active=?, is_stocked=?, is_saleable=?, is_purchaseable=?, is_produced=?,
+                        purchase_unit=?, sales_unit=?, stock_unit=?, purchase_factor=?, sales_factor=?, decimal_precision=?,
+                        updated_at=datetime('now','localtime') WHERE id=?`
+                ).run(
+                    name, stockUnit, product.category || '',
+                    product.opening_stock || 0, product.reorder_level || 0,
+                    product.rate || 0, product.gst_rate || 0, product.hsn_code || '',
+                    product.notes || '',
+                    product.code || '', product.active === 0 ? 0 : 1,
+                    product.is_stocked === 0 ? 0 : 1, product.is_saleable === 0 ? 0 : 1,
+                    product.is_purchaseable === 0 ? 0 : 1, product.is_produced === 0 ? 0 : 1,
+                    purchaseUnit, salesUnit, stockUnit, purchaseFactor, salesFactor, decimalPrecision,
+                    product.id
+                );
+            }
             // Rate history — only when the rate actually changed.
             const newRate = Math.round((Number(product.rate) || 0) * 100) / 100;
             const oldRate = Math.round((Number(oldProduct.rate) || 0) * 100) / 100;
@@ -182,21 +204,39 @@ function saveProduct(db, product) {
             logAudit(db, 'products', product.id, 'update', oldProduct, product, product.created_by);
             return { id: product.id };
         } else {
-            const result = db.prepare(
-                `INSERT INTO products (name, unit, category, opening_stock, reorder_level, rate, gst_rate, hsn_code, notes,
-                    code, active, is_stocked, is_saleable, is_purchaseable, is_produced,
-                    purchase_unit, sales_unit, stock_unit, purchase_factor, sales_factor, decimal_precision)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-            ).run(
-                name, stockUnit, product.category || '',
-                product.opening_stock || 0, product.reorder_level || 0,
-                product.rate || 0, product.gst_rate || 0, product.hsn_code || '',
-                product.notes || '',
-                product.code || '', product.active === 0 ? 0 : 1,
-                product.is_stocked === 0 ? 0 : 1, product.is_saleable === 0 ? 0 : 1,
-                product.is_purchaseable === 0 ? 0 : 1, product.is_produced === 0 ? 0 : 1,
-                purchaseUnit, salesUnit, stockUnit, purchaseFactor, salesFactor, decimalPrecision
-            );
+            const hasTaxCols = db.prepare('PRAGMA table_info(products)').all().some(c => c.name === 'tax_category');
+            const result = hasTaxCols
+                ? db.prepare(
+                    `INSERT INTO products (name, unit, category, opening_stock, reorder_level, rate, gst_rate, hsn_code, notes,
+                        code, active, is_stocked, is_saleable, is_purchaseable, is_produced,
+                        purchase_unit, sales_unit, stock_unit, purchase_factor, sales_factor, decimal_precision, tax_category, vat_rate)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+                ).run(
+                    name, stockUnit, product.category || '',
+                    product.opening_stock || 0, product.reorder_level || 0,
+                    product.rate || 0, product.gst_rate || 0, product.hsn_code || '',
+                    product.notes || '',
+                    product.code || '', product.active === 0 ? 0 : 1,
+                    product.is_stocked === 0 ? 0 : 1, product.is_saleable === 0 ? 0 : 1,
+                    product.is_purchaseable === 0 ? 0 : 1, product.is_produced === 0 ? 0 : 1,
+                    purchaseUnit, salesUnit, stockUnit, purchaseFactor, salesFactor, decimalPrecision,
+                    product.tax_category || '', Number(product.vat_rate) || 0
+                )
+                : db.prepare(
+                    `INSERT INTO products (name, unit, category, opening_stock, reorder_level, rate, gst_rate, hsn_code, notes,
+                        code, active, is_stocked, is_saleable, is_purchaseable, is_produced,
+                        purchase_unit, sales_unit, stock_unit, purchase_factor, sales_factor, decimal_precision)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+                ).run(
+                    name, stockUnit, product.category || '',
+                    product.opening_stock || 0, product.reorder_level || 0,
+                    product.rate || 0, product.gst_rate || 0, product.hsn_code || '',
+                    product.notes || '',
+                    product.code || '', product.active === 0 ? 0 : 1,
+                    product.is_stocked === 0 ? 0 : 1, product.is_saleable === 0 ? 0 : 1,
+                    product.is_purchaseable === 0 ? 0 : 1, product.is_produced === 0 ? 0 : 1,
+                    purchaseUnit, salesUnit, stockUnit, purchaseFactor, salesFactor, decimalPrecision
+                );
             const newId = result.lastInsertRowid;
             logAudit(db, 'products', newId, 'create', null, product, product.created_by);
             // Opening rate change is the product's birth — history starts here.

@@ -936,8 +936,135 @@ authHandle('db:sales:save', async (event, saleData) => {
     return safeRun(() => ops.saveSale(db, { ...(saleData || {}), created_by: currentUser && currentUser.id }));
 });
 
-authHandle('db:sales:delete', async (event, id) => {
-    return safeRun(() => ops.deleteSale(db, id, currentUser && currentUser.id));
+authHandle('db:sales:delete', async (event, payload) => {
+    const id = payload && typeof payload === 'object' ? payload.id : payload;
+    const opts = payload && typeof payload === 'object' ? payload : {};
+    return safeRun(() => ops.deleteSale(db, id, currentUser && currentUser.id, opts));
+});
+
+authHandle('db:sales:cancel', async (event, payload = {}) => {
+    return safeRun(() => ops.cancelSale(db, payload.id, { ...payload, changedBy: currentUser && currentUser.id, approved_by: currentUser && currentUser.id }));
+});
+
+// --- Billing & Voucher Control (numbering, cancellation, print log) ---
+authHandle('db:documents:sequence-register', async (event, params = {}) => {
+    return safeRun(() => ops.getSequenceRegister(db, params));
+});
+authHandle('db:documents:billing-dashboard', async (event, params = {}) => {
+    return safeRun(() => ops.getBillingControlDashboard(db, params));
+});
+authHandle('db:documents:peek-number', async (event, params = {}) => {
+    return safeRun(() => ops.peekDocumentNo(db, params.doc_type, params.fy, params.outlet));
+});
+authHandle('db:documents:print-log', async (event, params = {}) => {
+    return safeRun(() => ops.logDocumentPrint(db, { ...params, userId: currentUser && currentUser.id }));
+});
+authHandle('db:documents:print-history', async (event, params = {}) => {
+    return safeRun(() => ops.getPrintHistory(db, params));
+});
+authHandle('db:documents:cancellations', async (event, params = {}) => {
+    return safeRun(() => ops.listCancellations(db, params));
+});
+
+// --- Statutory compliance: VAT invoice, returns, ledger, TDS, assets, attachments, CBMS ---
+authHandle('db:tax-invoice:get', async (event, params = {}) => {
+    return safeRun(() => ops.getTaxInvoice(db, params.id));
+});
+authHandle('db:statutory:settings-get', async () => {
+    return safeRun(() => ops.getStatutorySettings(db));
+});
+authHandle('db:statutory:settings-save', async (event, data = {}) => {
+    return safeRun(() => ops.saveStatutorySettings(db, { ...(data || {}), changed_by: currentUser && currentUser.id }));
+});
+
+authHandle('db:credit-notes:list', async (event, params = {}) => {
+    return safeRun(() => ops.listCreditNotes(db, params));
+});
+authHandle('db:credit-notes:get', async (event, id) => {
+    return safeRun(() => ops.getCreditNote(db, id));
+});
+authHandle('db:credit-notes:save', async (event, data = {}) => {
+    return safeRun(() => ops.saveCreditNote(db, { ...(data || {}), created_by: currentUser && currentUser.id }));
+});
+authHandle('db:credit-notes:cancel', async (event, payload = {}) => {
+    return safeRun(() => ops.cancelCreditNote(db, payload.id, { ...payload, changedBy: currentUser && currentUser.id }));
+});
+
+authHandle('db:general-ledger:journal', async (event, params = {}) => {
+    return safeRun(() => ops.getJournal(db, params));
+});
+authHandle('db:general-ledger:trial-balance', async (event, params = {}) => {
+    return safeRun(() => ops.getTrialBalance(db, params));
+});
+authHandle('db:general-ledger:balance-sheet', async (event, params = {}) => {
+    return safeRun(() => ops.getBalanceSheet(db, params));
+});
+authHandle('db:general-ledger:cash-flow', async (event, params = {}) => {
+    return safeRun(() => ops.getCashFlowStatement(db, params));
+});
+
+authHandle('db:tds:list', async (event, params = {}) => {
+    return safeRun(() => ops.listTds(db, params));
+});
+authHandle('db:tds:record', async (event, data = {}) => {
+    return safeRun(() => ops.recordTds(db, { ...(data || {}), created_by: currentUser && currentUser.id }));
+});
+authHandle('db:tds:delete', async (event, id) => {
+    return safeRun(() => ops.deleteTds(db, id, currentUser && currentUser.id));
+});
+authHandle('db:tds:report', async (event, params = {}) => {
+    return safeRun(() => ops.getTdsReport(db, params));
+});
+
+authHandle('db:fixed-assets:list', async (event, params = {}) => {
+    return safeRun(() => ops.listFixedAssets(db, params));
+});
+authHandle('db:fixed-assets:get', async (event, id) => {
+    return safeRun(() => ops.getFixedAsset(db, id));
+});
+authHandle('db:fixed-assets:save', async (event, data = {}) => {
+    return safeRun(() => ops.saveFixedAsset(db, { ...(data || {}), created_by: currentUser && currentUser.id, changed_by: currentUser && currentUser.id }));
+});
+authHandle('db:fixed-assets:dispose', async (event, payload = {}) => {
+    return safeRun(() => ops.disposeFixedAsset(db, payload.id, { ...payload, changedBy: currentUser && currentUser.id }));
+});
+authHandle('db:fixed-assets:report', async (event, params = {}) => {
+    return safeRun(() => ops.getFixedAssetReport(db, params));
+});
+authHandle('db:fixed-assets:schedule', async (event, id) => {
+    return safeRun(() => ops.getDepreciationSchedule(db.prepare('SELECT * FROM fixed_assets WHERE id = ?').get(id) || {}));
+});
+
+authHandle('db:attachments:list', async (event, params = {}) => {
+    return safeRun(() => ops.listAttachments(db, params));
+});
+authHandle('db:attachments:save', async (event, data = {}) => {
+    return safeRun(() => ops.saveAttachment(db, { ...(data || {}), uploaded_by: currentUser && currentUser.id }));
+});
+authHandle('db:attachments:get', async (event, id) => {
+    return safeRun(() => ops.readAttachment(db, id));
+});
+authHandle('db:attachments:delete', async (event, id) => {
+    return safeRun(() => ops.deleteAttachment(db, id, currentUser && currentUser.id));
+});
+
+authHandle('db:cbms:payload', async (event, id) => {
+    return safeRun(() => ops.buildCbmsPayload(db, id));
+});
+authHandle('db:cbms:queue', async (event, id) => {
+    return safeRun(() => ops.queueCbmsInvoice(db, id, currentUser && currentUser.id));
+});
+authHandle('db:cbms:submit', async (event, id) => {
+    return safeRun(async () => ops.submitCbmsInvoice(db, id, { userId: currentUser && currentUser.id }));
+});
+authHandle('db:cbms:list', async (event, params = {}) => {
+    return safeRun(() => ops.listCbmsSubmissions(db, params));
+});
+authHandle('db:cbms:export', async (event, params = {}) => {
+    return safeRun(() => ops.exportCbmsBatch(db, params));
+});
+authHandle('db:cbms:update-status', async (event, payload = {}) => {
+    return safeRun(() => ops.updateCbmsStatus(db, payload.invoice_id, payload.status, payload.response || '', currentUser && currentUser.id));
 });
 
 // --- Purchases ---
@@ -1123,8 +1250,14 @@ authHandle('db:payments:list', async (event, params = {}) => {
     return safeRun(() => ops.listPayments(db, params));
 });
 
-authHandle('db:payments:delete', async (event, id) => {
-    return safeRun(() => ops.deletePayment(db, id));
+authHandle('db:payments:delete', async (event, payload) => {
+    const id = payload && typeof payload === 'object' ? payload.id : payload;
+    const opts = payload && typeof payload === 'object' ? payload : {};
+    return safeRun(() => ops.deletePayment(db, id, { ...opts, changedBy: currentUser && currentUser.id }));
+});
+
+authHandle('db:payments:cancel', async (event, payload = {}) => {
+    return safeRun(() => ops.cancelPayment(db, payload.id, { ...payload, changedBy: currentUser && currentUser.id, approved_by: currentUser && currentUser.id }));
 });
 
 authHandle('db:payments:update', async (event, data) => {

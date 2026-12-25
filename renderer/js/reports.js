@@ -1585,18 +1585,17 @@ function viewDaybookEntry(type, id) {
 // Helper: Delete sale directly from Sales Register
 // ============================================================
 async function deleteSaleFromRegister(id) {
-    const confirmed = await confirmAction(
-        'Delete this sale?',
-        'This will permanently remove the sale invoice and all its items. This action cannot be undone.',
-        'Yes, Delete Sale'
+    const reason = await askCancellationReason(
+        'Cancel this sale invoice?',
+        'The invoice and its number stay in the register as Cancelled. Stock and ledger effects are reversed.'
     );
-    if (!confirmed) return;
-    const result = await window.api.deleteSale(id);
+    if (!reason) return;
+    const result = await window.api.cancelSale({ id, ...reason });
     if (result.success) {
-        showToast('Sale deleted successfully!', 'success');
+        showToast('Invoice cancelled — the number stays in the register', 'success');
         applySalesRegister();
     } else {
-        showToast('Error: ' + (result.error || 'Failed to delete'), 'error');
+        showToast('Error: ' + (result.error || 'Failed to cancel'), 'error');
     }
 }
 
