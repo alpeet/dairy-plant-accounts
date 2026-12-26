@@ -79,6 +79,12 @@ function saveOtherExpense(db, data) {
         date: data.date,
         accounting_date: data.accounting_date
     });
+    const periodLocks = require('./period_locks');
+    periodLocks.assertPeriodOpen(db, [dates.date, dates.accounting_date], 'Expense');
+    if (data.id) {
+        const prevExp = db.prepare('SELECT date, accounting_date FROM other_expenses WHERE id = ?').get(data.id);
+        if (prevExp) periodLocks.assertPeriodOpen(db, [prevExp.date, prevExp.accounting_date], 'Expense correction');
+    }
     const amount = round2(data.amount);
     const paidAmount = data.paid_amount === undefined || data.paid_amount === null || data.paid_amount === ''
         ? amount
@@ -177,6 +183,7 @@ function postExpenseLedger(db, expenseId, e) {
 function deleteOtherExpense(db, id, changedBy = null) {
     const oldEntry = db.prepare("SELECT * FROM other_expenses WHERE id = ?").get(id);
     if (oldEntry) {
+        require('./period_locks').assertPeriodOpen(db, [oldEntry.date, oldEntry.accounting_date], 'Expense delete');
         db.prepare("DELETE FROM ledger_entries WHERE reference_type = 'adjustment' AND reference_id = ? AND description LIKE 'EXPENSE:%'")
             .run(id);
         db.prepare("DELETE FROM other_expenses WHERE id = ?").run(id);
@@ -185,6 +192,7 @@ function deleteOtherExpense(db, id, changedBy = null) {
     }
     const oldPc = db.prepare("SELECT * FROM petty_cash WHERE id = ?").get(id);
     if (oldPc) {
+        require('./period_locks').assertPeriodOpen(db, [oldPc.date, oldPc.accounting_date], 'Expense delete');
         db.prepare("DELETE FROM ledger_entries WHERE reference_type = 'adjustment' AND reference_id = ? AND description LIKE 'PETTY:%'")
             .run(id);
         db.prepare("DELETE FROM petty_cash WHERE id = ?").run(id);

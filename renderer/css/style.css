@@ -711,6 +711,7 @@ table .text-right {
     text-align: right;
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
+    white-space: nowrap;
 }
 
 table .text-center {

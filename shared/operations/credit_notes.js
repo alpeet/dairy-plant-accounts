@@ -109,6 +109,7 @@ function saveCreditNote(db, data = {}) {
     if (noteType !== 'credit' && noteType !== 'debit') throw new Error('note_type must be "credit" or "debit"');
     const dateCheck = bsCalendar.validateBSDate(data.date);
     if (!dateCheck.valid) throw new Error('Note date: ' + dateCheck.reason);
+    require('./period_locks').assertPeriodOpen(db, [data.date], 'Credit / debit note');
     if (!Number.isFinite(Number(data.party_id)) || Number(data.party_id) <= 0) throw new Error('A valid party is required');
     if (!db.prepare('SELECT id FROM parties WHERE id = ?').get(data.party_id)) throw new Error('Party not found');
     if (!Array.isArray(data.items) || data.items.length === 0) throw new Error('At least one item is required');
@@ -225,6 +226,7 @@ function cancelCreditNote(db, id, options = {}) {
         const note = db.prepare('SELECT * FROM credit_notes WHERE id = ?').get(id);
         if (!note) throw new Error('Credit/debit note not found');
         if (note.doc_status === 'cancelled') throw new Error(`Note ${note.note_no} is already cancelled`);
+        require('./period_locks').assertPeriodOpen(db, [note.date], 'Credit / debit note cancellation');
         const items = db.prepare('SELECT * FROM credit_note_items WHERE note_id = ?').all(id);
 
         for (const it of items) {

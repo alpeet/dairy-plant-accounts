@@ -180,7 +180,9 @@ function requiredRoleForChannel(channel) {
         'db:costing:opening-lots': 'admin',
         'db:bank:statement-pick': 'operator',
         'db:bank:statement-preview': 'operator',
-        'db:bank:statement-commit': 'operator'
+        'db:bank:statement-commit': 'operator',
+        'db:period-locks:add': 'admin',
+        'db:period-locks:lift': 'admin'
     };
     if (explicit[channel]) return explicit[channel];
     // Read-only channels: get/list/statement/report/etc. stay available to viewer.
@@ -1081,6 +1083,16 @@ authHandle('db:vat-returns:sales-book', async (event, params = {}) => {
 });
 authHandle('db:vat-returns:export', async (event, params = {}) => {
     return safeRun(() => ops.exportVatRegisterCsv(db, params));
+});
+
+authHandle('db:period-locks:list', async (event, params = {}) => {
+    return safeRun(() => ops.listPeriodLocks(db, params));
+});
+authHandle('db:period-locks:add', async (event, data = {}) => {
+    return safeRun(() => ops.addPeriodLock(db, { ...(data || {}), locked_by: currentUser && currentUser.id }));
+});
+authHandle('db:period-locks:lift', async (event, payload = {}) => {
+    return safeRun(() => ops.liftPeriodLock(db, payload.id, { ...(payload || {}), lifted_by: currentUser && currentUser.id }));
 });
 
 // --- Purchases ---

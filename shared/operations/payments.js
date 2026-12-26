@@ -66,6 +66,7 @@ function savePayment(db, payment) {
         date: payment.date,
         accounting_date: payment.accounting_date
     });
+    require('./period_locks').assertPeriodOpen(db, [dates.date, dates.accounting_date], 'Payment / receipt');
     if (payment.receipt_no && String(payment.receipt_no).toUpperCase() !== 'AUTO') {
         throw new Error('Receipt and voucher numbers are assigned by the system and cannot be typed manually');
     }
@@ -363,6 +364,7 @@ function cancelPayment(db, id, options = {}) {
     const payment = db.prepare("SELECT * FROM payments WHERE id = ?").get(id);
     if (!payment) throw new Error('Payment not found');
     if (payment.doc_status === 'cancelled') throw new Error(`Document ${payment.receipt_no || '#' + id} is already cancelled`);
+    require('./period_locks').assertPeriodOpen(db, [payment.date, payment.accounting_date], 'Receipt / payment cancellation');
     const reasonCode = options.reason_code || options.reasonCode || '';
     const reasonText = options.reason_text || options.reasonText || '';
     const changedBy = options.changedBy || options.changed_by || null;
@@ -450,6 +452,7 @@ function updatePayment(db, data) {
                 ? data.accounting_date
                 : existing.accounting_date
         });
+        require('./period_locks').assertPeriodOpen(db, [existing.date, existing.accounting_date, dates.date, dates.accounting_date], 'Receipt / payment correction');
 
         db.prepare(
             "UPDATE payments SET date = ?, accounting_date = ?, accounting_date_source = ?, mode = ?, notes = ?, bank_reference = ?, transaction_type = ? WHERE id = ?"

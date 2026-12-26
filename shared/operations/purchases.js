@@ -64,6 +64,12 @@ function savePurchase(db, purchaseData) {
         date: purchaseData.date,
         accounting_date: purchaseData.accounting_date
     });
+    const periodLocks = require('./period_locks');
+    periodLocks.assertPeriodOpen(db, [dates.date, dates.accounting_date], 'Purchase');
+    if (purchaseData.id) {
+        const prevPurchase = db.prepare('SELECT date, accounting_date FROM purchases WHERE id = ?').get(purchaseData.id);
+        if (prevPurchase) periodLocks.assertPeriodOpen(db, [prevPurchase.date, prevPurchase.accounting_date], 'Purchase correction');
+    }
     const trx = db.transaction(() => {
         const { id, bill_no, party_id, items: rawItems, subtotal: _subtotal, discount: _discount, tax: _tax,
                 transport_charges: _transport, extra_charges: _extra, grand_total: _grandTotal, paid_amount: _paidAmount,
@@ -214,6 +220,7 @@ function savePurchase(db, purchaseData) {
 function deletePurchase(db, id, changedBy = null) {
     const trx = db.transaction(() => {
         const purchase = db.prepare("SELECT * FROM purchases WHERE id = ?").get(id);
+        if (purchase) require('./period_locks').assertPeriodOpen(db, [purchase.date, purchase.accounting_date], 'Purchase delete');
         const items = db.prepare("SELECT * FROM purchase_items WHERE purchase_id = ?").all(id);
 
         // Reverse stock (subtract what was added)

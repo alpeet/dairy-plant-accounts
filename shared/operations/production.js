@@ -40,6 +40,12 @@ function getProductionBatch(db, id) {
  * Updates stock movements: consumes raw materials, produces finished goods.
  */
 function saveProductionBatch(db, data) {
+    const periodLocks = require('./period_locks');
+    periodLocks.assertPeriodOpen(db, [data && data.date], 'Production batch');
+    if (data && data.id) {
+        const prev = db.prepare('SELECT date FROM production_batches WHERE id = ?').get(data.id);
+        if (prev) periodLocks.assertPeriodOpen(db, [prev.date], 'Production batch correction');
+    }
     const trx = db.transaction(() => {
         const { batch_no, date, shift, process_type, inputs, outputs,
                 operator_name, wastage_quantity, wastage_reason, remarks } = data;
@@ -139,6 +145,7 @@ function deleteProductionBatch(db, id, changedBy = null) {
     const trx = db.transaction(() => {
         const batch = db.prepare("SELECT * FROM production_batches WHERE id = ?").get(id);
         if (!batch) throw new Error('Batch not found');
+        require('./period_locks').assertPeriodOpen(db, [batch.date], 'Production batch delete');
 
         const inputs = db.prepare("SELECT * FROM production_inputs WHERE batch_id = ?").all(id);
         const outputs = db.prepare("SELECT * FROM production_outputs WHERE batch_id = ?").all(id);

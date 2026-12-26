@@ -1610,6 +1610,15 @@ function runMigrations(db) {
         console.log('Migration 46 (statutory modules) skipped:', e46.message);
     }
 
+    // Migration 47: period locks — admin-controlled BS date ranges that block
+    // new, changed or cancelled entries. Additive and idempotent.
+    try {
+        const periodLocks = require('./operations/period_locks');
+        periodLocks.ensurePeriodLockTable(db);
+    } catch (e47) {
+        console.log('Migration 47 (period locks) skipped:', e47.message);
+    }
+
     // Backfill any parties that are still missing party_code (runs every startup)
     // This catches parties created by seed scripts, imports, or initial bulk inserts
     try {

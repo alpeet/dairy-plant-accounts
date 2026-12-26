@@ -96,6 +96,12 @@ function getMilkCollection(db, id) {
  * Updates stock movements (via Raw Milk product) and ledger entries atomically.
  */
 function saveMilkCollection(db, data) {
+    const periodLocks = require('./period_locks');
+    periodLocks.assertPeriodOpen(db, [data && data.date], 'Milk collection');
+    if (data && data.id) {
+        const prevCollection = db.prepare('SELECT date FROM milk_collections WHERE id = ?').get(data.id);
+        if (prevCollection) periodLocks.assertPeriodOpen(db, [prevCollection.date], 'Milk collection correction');
+    }
     const trx = db.transaction(() => {
         const { id, collection_no, date, party_id, milk_type, quantity_liters,
                 fat_percent, snf_percent, rate, amount, shift, status, notes,
@@ -263,6 +269,7 @@ function saveMilkCollection(db, data) {
 function deleteMilkCollection(db, id, changedBy = null) {
     const trx = db.transaction(() => {
         const collection = db.prepare("SELECT * FROM milk_collections WHERE id = ?").get(id);
+        if (collection) require('./period_locks').assertPeriodOpen(db, [collection.date], 'Milk collection delete');
 
         // Remove ledger entry
         db.prepare("DELETE FROM ledger_entries WHERE reference_type = 'milk_collection' AND reference_id = ?").run(id);

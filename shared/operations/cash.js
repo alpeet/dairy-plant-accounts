@@ -31,6 +31,8 @@ const { todayBSDate } = require('../excel-import');
  */
 function saveCashCollection(db, { id, date, cash_sales, cash_receipts, cash_payments, other_receipts, payment_mode, party_id, notes, ref_no } = {}, userId = null) {
     const oldRow = id ? db.prepare('SELECT * FROM cash_collections WHERE id = ?').get(id) : null;
+    const periodLocks = require('./period_locks');
+    periodLocks.assertPeriodOpen(db, [date, oldRow && oldRow.date], 'Cash collection');
     // Ensure the table exists with all columns
     db.exec(`
         CREATE TABLE IF NOT EXISTS cash_collections (
@@ -132,6 +134,7 @@ function saveCashCollection(db, { id, date, cash_sales, cash_receipts, cash_paym
  */
 function deleteCashCollection(db, id, userId = null) {
     const oldRow = db.prepare('SELECT * FROM cash_collections WHERE id = ?').get(id);
+    if (oldRow) require('./period_locks').assertPeriodOpen(db, [oldRow.date], 'Cash collection delete');
     const del = db.transaction(() => {
         // Find related payment IDs to clean up ledger entries
         const paymentIds = db.prepare(

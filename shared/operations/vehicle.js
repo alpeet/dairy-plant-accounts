@@ -35,6 +35,12 @@ function getVehicleExpense(db, id) {
  * Calculates total_amount from all amount fields.
  */
 function saveVehicleExpense(db, data) {
+    const periodLocks = require('./period_locks');
+    periodLocks.assertPeriodOpen(db, [data.date], 'Vehicle expense');
+    if (data.id) {
+        const prev = db.prepare('SELECT date FROM vehicle_expenses WHERE id = ?').get(data.id);
+        if (prev) periodLocks.assertPeriodOpen(db, [prev.date], 'Vehicle expense correction');
+    }
     const trx = db.transaction(() => {
         const fuel = parseFloat(data.fuel_amount || 0);
         const repair = parseFloat(data.repair_amount || 0);
@@ -87,6 +93,7 @@ function saveVehicleExpense(db, data) {
  */
 function deleteVehicleExpense(db, id, changedBy = null) {
     const oldEntry = db.prepare("SELECT * FROM vehicle_expenses WHERE id = ?").get(id);
+    if (oldEntry) require('./period_locks').assertPeriodOpen(db, [oldEntry.date], 'Vehicle expense delete');
     db.prepare("DELETE FROM vehicle_expenses WHERE id = ?").run(id);
     logAudit(db, 'vehicle_expenses', id, 'delete', oldEntry, null, changedBy);
     return { deleted: true };

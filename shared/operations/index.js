@@ -47,6 +47,7 @@ const fixedAssets = require('./fixed_assets');
 const attachments = require('./attachments');
 const cbms = require('./cbms');
 const vatReturns = require('./vat_returns');
+const periodLocks = require('./period_locks');
 const statutorySchema = require('./statutory_schema');
 
 const {
@@ -530,6 +531,13 @@ module.exports = {
     saveYieldStandard: productionSettings.saveYieldStandard,
     deleteYieldStandard: productionSettings.deleteYieldStandard,
     OVERHEAD_BASES: productionSettings.OVERHEAD_BASES,
+
+    // Period Locks — admin-controlled BS date ranges that block new/changed/cancelled entries
+    listPeriodLocks: periodLocks.listPeriodLocks,
+    addPeriodLock: periodLocks.addPeriodLock,
+    liftPeriodLock: periodLocks.liftPeriodLock,
+    getPeriodLockStatus: periodLocks.getPeriodLockStatus,
+    assertPeriodOpen: periodLocks.assertPeriodOpen,
 
     // Partner Capital
     listPartnerCapital, getPartnerCapital, savePartnerCapital, deletePartnerCapital, getPartnerStatement, listPartnersWithBalance,

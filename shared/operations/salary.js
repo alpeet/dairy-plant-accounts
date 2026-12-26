@@ -42,6 +42,13 @@ function getSalaryRecord(db, id) {
  * salary fields, not the name field.
  */
 function saveSalaryRecord(db, data) {
+    const periodLocks = require('./period_locks');
+    const salaryDate = data.payment_date || (data.month ? String(data.month) + '-01' : null);
+    periodLocks.assertPeriodOpen(db, [salaryDate], 'Salary record');
+    if (data.id) {
+        const prev = db.prepare('SELECT payment_date, month FROM salary_records WHERE id = ?').get(data.id);
+        if (prev) periodLocks.assertPeriodOpen(db, [prev.payment_date || (prev.month ? String(prev.month) + '-01' : null)], 'Salary record correction');
+    }
     const rawName = String(data.employee_name || '').trim();
     if (!isValidEmployeeName(rawName)) {
         throw new Error('Employee name is required and cannot be just a number');
@@ -94,6 +101,7 @@ function saveSalaryRecord(db, data) {
  */
 function deleteSalaryRecord(db, id, changedBy = null) {
     const oldRecord = db.prepare("SELECT * FROM salary_records WHERE id = ?").get(id);
+    if (oldRecord) require('./period_locks').assertPeriodOpen(db, [oldRecord.payment_date || (oldRecord.month ? String(oldRecord.month) + '-01' : null)], 'Salary record delete');
     db.prepare("DELETE FROM salary_records WHERE id = ?").run(id);
     logAudit(db, 'salary_records', id, 'delete', oldRecord, null, changedBy);
     return { deleted: true };

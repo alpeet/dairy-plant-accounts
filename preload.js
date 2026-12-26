@@ -84,6 +84,9 @@ contextBridge.exposeInMainWorld('api', {
     getVatSchedule8: (opts) => ipcRenderer.invoke('db:vat-returns:schedule8', opts || {}),
     getVatSalesBook: (opts) => ipcRenderer.invoke('db:vat-returns:sales-book', opts || {}),
     exportVatRegisterCsv: (opts) => ipcRenderer.invoke('db:vat-returns:export', opts || {}),
+    getPeriodLocks: (opts) => ipcRenderer.invoke('db:period-locks:list', opts || {}),
+    addPeriodLock: (data) => ipcRenderer.invoke('db:period-locks:add', data || {}),
+    liftPeriodLock: (payload) => ipcRenderer.invoke('db:period-locks:lift', payload || {}),
 
     // Purchases
     getPurchases: (opts) => ipcRenderer.invoke('db:purchases:list', opts),

@@ -1493,6 +1493,18 @@ app.post('/api/vat-returns/export', requireRole('staff'), (req, res) => {
     res.json(safeRun(() => ops.exportVatRegisterCsv(db, req.body || {})));
 });
 
+// Period locks — admin locks a BS date range; locked periods reject new,
+// changed or cancelled entries in the shared operations layer.
+app.post('/api/period-locks/list', requireRole('staff'), (req, res) => {
+    res.json(safeRun(() => ops.listPeriodLocks(db, req.body || {})));
+});
+app.post('/api/period-locks/add', requireRole('admin'), (req, res) => {
+    res.json(safeRun(() => ops.addPeriodLock(db, { ...(req.body || {}), locked_by: req.user?.id || null })));
+});
+app.post('/api/period-locks/lift', requireRole('admin'), (req, res) => {
+    res.json(safeRun(() => ops.liftPeriodLock(db, req.body && req.body.id, { ...(req.body || {}), lifted_by: req.user?.id || null })));
+});
+
 // ──────────────────────────────────────────────────────────────
 // Purchases
 // ──────────────────────────────────────────────────────────────

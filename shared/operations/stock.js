@@ -63,6 +63,7 @@ function adjustStock(db, { product_id, date, quantity, rate, notes }, userId) {
     // D11: adjustment rates are money — stored at 2 dp like every new write.
     const moveRate = round2(rate || 0);
     const movementDate = date || todayBSDate();
+    require('./period_locks').assertPeriodOpen(db, [movementDate], 'Stock adjustment');
     const trx = db.transaction(() => {
         // Current balance must be computed EXACTLY like getCurrentStock replays it
         // (SUM of movements, falling back to opening_stock when there are none).

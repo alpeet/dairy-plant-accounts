@@ -85,6 +85,12 @@ function savePettyCash(db, data) {
         date: data.date,
         accounting_date: data.accounting_date
     });
+    const periodLocks = require('./period_locks');
+    periodLocks.assertPeriodOpen(db, [dates.date, dates.accounting_date], 'Petty cash');
+    if (data.id) {
+        const prev = db.prepare('SELECT date, accounting_date FROM petty_cash WHERE id = ?').get(data.id);
+        if (prev) periodLocks.assertPeriodOpen(db, [prev.date, prev.accounting_date], 'Petty cash correction');
+    }
     const party = accountingDates.resolveParty(db, {
         party_id: data.party_id,
         paid_to: data.paid_to
@@ -192,6 +198,7 @@ function getPettyCashPartyReviewStats(db) {
  */
 function deletePettyCash(db, id, changedBy = null) {
     const oldEntry = db.prepare("SELECT * FROM petty_cash WHERE id = ?").get(id);
+    if (oldEntry) require('./period_locks').assertPeriodOpen(db, [oldEntry.date, oldEntry.accounting_date], 'Petty cash delete');
     db.prepare("DELETE FROM ledger_entries WHERE reference_type = 'adjustment' AND reference_id = ? AND description LIKE 'PETTY:%'")
         .run(id);
     db.prepare("DELETE FROM petty_cash WHERE id = ?").run(id);

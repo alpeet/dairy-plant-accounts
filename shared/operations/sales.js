@@ -228,6 +228,12 @@ function saveSale(db, saleData) {
     // stored value would poison every date range that includes it.
     const dateCheck = require('../bs-calendar').validateBSDate(saleData && saleData.date);
     if (!dateCheck.valid) throw new Error('Sale date: ' + dateCheck.reason);
+    const periodLocks = require('./period_locks');
+    periodLocks.assertPeriodOpen(db, [saleData.date], 'Sale');
+    if (saleData.id) {
+        const prevSale = db.prepare('SELECT date FROM sales WHERE id = ?').get(saleData.id);
+        if (prevSale) periodLocks.assertPeriodOpen(db, [prevSale.date], 'Sale correction');
+    }
     const trx = db.transaction(() => {
         const { id, invoice_no: _invoiceNo, date, party_id, items: rawItems, subtotal: _subtotal, discount: _discount,
                 discount_percent, tax: _tax, grand_total: _grandTotal, paid_amount: _paidAmount, payment_mode, notes } = saleData;
@@ -486,6 +492,7 @@ function cancelSale(db, id, options = {}) {
         const sale = db.prepare("SELECT * FROM sales WHERE id = ?").get(id);
         if (!sale) throw new Error('Sale not found');
         if (sale.doc_status === 'cancelled') throw new Error(`Invoice ${sale.invoice_no} is already cancelled`);
+        require('./period_locks').assertPeriodOpen(db, [sale.date], 'Sale cancellation');
         const items = db.prepare("SELECT * FROM sales_items WHERE sale_id = ?").all(id);
 
         // Restore FIFO lot consumptions before the stock movements are undone.

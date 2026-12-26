@@ -6,7 +6,7 @@
  * CBMS export queue.
  */
 (function () {
-    const S = { settings: null, tab: 'invoice', parties: [], products: [], vatKind: null, vatFrom: '', vatTo: '', vatPrev: 0, vatHtml: '' };
+    const S = { settings: null, tab: 'invoice', parties: [], products: [], vatKind: null, vatFrom: '', vatTo: '', vatPrev: 0, vatHtml: '', locks: null };
 
     function h(v) { return (typeof escapeHtml === 'function') ? escapeHtml(String(v == null ? '' : v)) : String(v == null ? '' : v); }
     function money(v) { return (typeof formatCurrency === 'function') ? formatCurrency(Number(v) || 0) : (Number(v) || 0).toFixed(2); }
@@ -56,6 +56,7 @@
             ['invoice', 'VAT Tax Invoice'],
             ['notes', 'Credit / Debit Notes'],
             ['vat', 'VAT Returns (Annex 13 / Schedule 8)'],
+            ['locks', 'Period Locks'],
             ['ledger', 'Journal / Trial Balance / Balance Sheet'],
             ['tds', 'TDS'],
             ['assets', 'Fixed Assets'],
@@ -108,6 +109,7 @@
         if (S.tab === 'invoice') return drawInvoiceTab(body);
         if (S.tab === 'notes') return drawNotesTab(body);
         if (S.tab === 'vat') return drawVatTab(body);
+        if (S.tab === 'locks') return drawLocksTab(body);
         if (S.tab === 'ledger') return drawLedgerTab(body);
         if (S.tab === 'tds') return drawTdsTab(body);
         if (S.tab === 'assets') return drawAssetsTab(body);
@@ -166,10 +168,10 @@
                     <h3>${ti.is_tax_invoice ? 'TAX INVOICE' : 'SALE INVOICE'} ${h(ti.invoice_no)}</h3>
                     <p style="font-size:12px;color:var(--text-light)">${h(ti.seller.name)} — PAN: ${h(ti.seller.pan || '-')} | VAT No: ${h(ti.seller.vat_no || '-')}</p>
                     <p><strong>Buyer:</strong> ${h(ti.buyer.name)} — PAN: ${h(ti.buyer.pan || '-')}</p>
-                    <table>
+                    <div class="table-container"><table style="min-width:560px">
                         <thead><tr><th>#</th><th>Product</th><th class="text-right">Qty</th><th class="text-right">Rate</th><th class="text-right">Amount</th><th class="text-right">VAT %</th><th class="text-right">VAT</th></tr></thead>
                         <tbody>${(ti.lines || []).map((l, i) => `<tr><td>${i + 1}</td><td>${h(l.product_name)}</td><td class="text-right">${h(l.quantity)}</td><td class="text-right">${money(l.rate)}</td><td class="text-right">${money(l.amount)}</td><td class="text-right">${h(l.vat_rate || 0)}</td><td class="text-right">${money(l.vat_amount)}</td></tr>`).join('')}</tbody>
-                    </table>
+                    </table></div>
                     <div style="max-width:420px;margin:12px 0">
                         ${[['Subtotal:', ti.subtotal], ['Discount:', ti.discount], ['Taxable Amount:', ti.taxable_amount], ['Exempt / Zero-rated:', ti.exempt_amount], ['VAT Amount:', ti.vat_amount]].map(([label, val]) => `<div style="display:flex;justify-content:space-between;padding:3px 0"><span>${label}</span><span>${money(val)}</span></div>`).join('')}
                         <div style="display:flex;justify-content:space-between;padding:3px 0;font-weight:700"><span>Grand Total:</span><span>${money(ti.grand_total)}</span></div>
@@ -365,6 +367,70 @@
             if (typeof showToast === 'function') showToast('Exported ' + (d.filename || 'VAT_Register.csv'));
         } catch (e) {
             if (typeof showToast === 'function') showToast('Error: ' + ((e && e.message) || 'Export failed'), 'error');
+        }
+    };
+
+    // ── Period Locks ──
+    function drawLocksTab(body) {
+        const t = (typeof today === 'function') ? today() : '';
+        body.innerHTML = `
+            <div class="card" style="margin-bottom:16px">
+                <div class="card-header"><h2>Lock Period</h2><span style="font-size:12px;color:var(--text-light)">Admin only. Locked dates block new, changed and cancelled entries.</span></div>
+                <div style="padding:16px;display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end">
+                    <div class="form-group" style="margin:0"><label>From (BS)</label><input class="form-control" id="lockFrom" placeholder="2083-04-01" value="${h(t)}" style="width:160px"></div>
+                    <div class="form-group" style="margin:0"><label>To (BS)</label><input class="form-control" id="lockTo" placeholder="2083-04-32" value="${h(t)}" style="width:160px"></div>
+                    <div class="form-group" style="margin:0;flex:1;min-width:220px"><label>Reason *</label><input class="form-control" id="lockReason" placeholder="e.g. VAT return filed / month closed"></div>
+                    <button class="btn btn-primary" onclick="savePeriodLockUI()">Lock Period</button>
+                </div>
+            </div>
+            <div class="card">
+                <div class="card-header"><h2>Period Locks</h2><span style="font-size:12px;color:var(--text-light)">Lifting keeps the lock in history for the audit trail</span></div>
+                <div id="lockList" style="padding:16px">Loading...</div>
+            </div>`;
+        refreshLocksUI();
+    }
+
+    async function refreshLocksUI() {
+        const box = document.getElementById('lockList');
+        if (!box) return;
+        const res = await window.api.getPeriodLocks({});
+        const d = unpack(res) || { active: [], history: [] };
+        S.locks = d;
+        const active = d.active || [];
+        const history = d.history || [];
+        const activeHtml = active.length
+            ? `<div class="table-container"><table><thead><tr><th>From (BS)</th><th>To (BS)</th><th>Reason</th><th>Locked by</th><th>Locked at</th><th></th></tr></thead><tbody>${active.map(l => `<tr><td>${h(l.from_date)}</td><td>${h(l.to_date)}</td><td>${h(l.reason)}</td><td>${h(l.locked_by_name || '-')}</td><td>${h(l.locked_at || '')}</td><td><button class="btn btn-danger btn-sm" onclick="liftPeriodLockUI(${l.id})">Lift</button></td></tr>`).join('')}</tbody></table></div>`
+            : '<div style="color:var(--text-light)">No active period locks.</div>';
+        const historyHtml = history.length
+            ? `<h4 style="margin:16px 0 8px">Lifted locks</h4><div class="table-container"><table><thead><tr><th>From (BS)</th><th>To (BS)</th><th>Reason</th><th>Lifted by</th><th>Lifted at</th><th>Lift reason</th></tr></thead><tbody>${history.map(l => `<tr><td>${h(l.from_date)}</td><td>${h(l.to_date)}</td><td>${h(l.reason)}</td><td>${h(l.lifted_by_name || '-')}</td><td>${h(l.lifted_at || '')}</td><td>${h(l.lift_reason || '')}</td></tr>`).join('')}</tbody></table></div>`
+            : '';
+        box.innerHTML = activeHtml + historyHtml;
+    }
+
+    window.savePeriodLockUI = async function () {
+        const data = {
+            from_date: document.getElementById('lockFrom')?.value || '',
+            to_date: document.getElementById('lockTo')?.value || '',
+            reason: document.getElementById('lockReason')?.value || ''
+        };
+        const res = await window.api.addPeriodLock(data);
+        if (res && res.success) {
+            if (typeof showToast === 'function') showToast(`Locked ${res.data.from_date} to ${res.data.to_date}`);
+            refreshLocksUI();
+        } else if (typeof showToast === 'function') {
+            showToast('Error: ' + (res && res.error || 'Could not lock period'), 'error');
+        }
+    };
+
+    window.liftPeriodLockUI = async function (id) {
+        const reason = window.prompt('Reason for lifting this period lock (min 3 characters):');
+        if (!reason) return;
+        const res = await window.api.liftPeriodLock({ id, reason });
+        if (res && res.success) {
+            if (typeof showToast === 'function') showToast('Period lock lifted');
+            refreshLocksUI();
+        } else if (typeof showToast === 'function') {
+            showToast('Error: ' + (res && res.error || 'Could not lift lock'), 'error');
         }
     };
 

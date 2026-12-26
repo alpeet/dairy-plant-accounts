@@ -166,6 +166,9 @@ if (typeof location !== 'undefined' && location.protocol === 'file:') {
         getVatSchedule8: (opts) => apiPost('/vat-returns/schedule8', opts || {}),
         getVatSalesBook: (opts) => apiPost('/vat-returns/sales-book', opts || {}),
         exportVatRegisterCsv: (opts) => apiPost('/vat-returns/export', opts || {}),
+        getPeriodLocks: (opts) => apiPost('/period-locks/list', opts || {}),
+        addPeriodLock: (data) => apiPost('/period-locks/add', data || {}),
+        liftPeriodLock: (payload) => apiPost('/period-locks/lift', payload || {}),
 
         // Purchases
         getPurchases: (opts) => apiPost('/purchases/list', opts || {}),
