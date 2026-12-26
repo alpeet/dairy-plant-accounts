@@ -11,6 +11,14 @@
     function h(v) { return (typeof escapeHtml === 'function') ? escapeHtml(String(v == null ? '' : v)) : String(v == null ? '' : v); }
     function money(v) { return (typeof formatCurrency === 'function') ? formatCurrency(Number(v) || 0) : (Number(v) || 0).toFixed(2); }
     function unpack(res) { return res && res.success ? res.data : (res && res.data !== undefined ? res.data : null); }
+    // The QR SVG has a fixed pixel size; fit it inside its box so it never
+    // covers the text beside it.
+    function qrBox(svg, width) {
+        const s = String(svg || '');
+        if (!s) return '';
+        const fitted = s.replace('<svg ', '<svg style="display:block;width:100%;height:auto" ');
+        return `<div style="width:${width}px;flex:0 0 ${width}px">${fitted}</div>`;
+    }
 
     async function loadRefData() {
         try {
@@ -160,17 +168,13 @@
                         <thead><tr><th>#</th><th>Product</th><th class="text-right">Qty</th><th class="text-right">Rate</th><th class="text-right">Amount</th><th class="text-right">VAT %</th><th class="text-right">VAT</th></tr></thead>
                         <tbody>${(ti.lines || []).map((l, i) => `<tr><td>${i + 1}</td><td>${h(l.product_name)}</td><td class="text-right">${h(l.quantity)}</td><td class="text-right">${money(l.rate)}</td><td class="text-right">${money(l.amount)}</td><td class="text-right">${h(l.vat_rate || 0)}</td><td class="text-right">${money(l.vat_amount)}</td></tr>`).join('')}</tbody>
                     </table>
-                    <div class="summary">
-                        <div class="summary-row"><span>Subtotal:</span><span>${money(ti.subtotal)}</span></div>
-                        <div class="summary-row"><span>Discount:</span><span>${money(ti.discount)}</span></div>
-                        <div class="summary-row"><span>Taxable Amount:</span><span>${money(ti.taxable_amount)}</span></div>
-                        <div class="summary-row"><span>Exempt / Zero-rated:</span><span>${money(ti.exempt_amount)}</span></div>
-                        <div class="summary-row"><span>VAT Amount:</span><span>${money(ti.vat_amount)}</span></div>
-                        <div class="summary-row" style="font-weight:700"><span>Grand Total:</span><span>${money(ti.grand_total)}</span></div>
+                    <div style="max-width:420px;margin:12px 0">
+                        ${[['Subtotal:', ti.subtotal], ['Discount:', ti.discount], ['Taxable Amount:', ti.taxable_amount], ['Exempt / Zero-rated:', ti.exempt_amount], ['VAT Amount:', ti.vat_amount]].map(([label, val]) => `<div style="display:flex;justify-content:space-between;padding:3px 0"><span>${label}</span><span>${money(val)}</span></div>`).join('')}
+                        <div style="display:flex;justify-content:space-between;padding:3px 0;font-weight:700"><span>Grand Total:</span><span>${money(ti.grand_total)}</span></div>
                     </div>
                     <p><strong>Amount in words:</strong> ${h(ti.amount_in_words)}</p>
                     <div style="display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap">
-                        <div style="width:120px">${ti.qr_svg || ''}</div>
+                        ${qrBox(ti.qr_svg, 140)}
                         <div style="font-size:11px;color:var(--text-light);max-width:420px">QR payload: internal invoice verification payload. It is not an IRD-approved QR until CBMS credentials and the official endpoint are configured.</div>
                     </div>
                 </div>
@@ -456,9 +460,18 @@
         else if (typeof showToast === 'function') showToast('Error: ' + (res && res.error || 'Could not queue'), 'error');
     };
     window.submitCbmsUI = async function (id) {
-        const res = await window.api.submitCbmsInvoice(id);
-        if (res && res.success) { if (typeof showToast === 'function') showToast(res.data.message || res.data.status); refreshCbmsUI(); }
-        else if (typeof showToast === 'function') showToast('Error: ' + (res && res.error || 'Submission failed'), 'error');
+        try {
+            const res = await window.api.submitCbmsInvoice(id);
+            if (res && res.success) {
+                const d = res.data || {};
+                if (typeof showToast === 'function') showToast(d.message || d.status || 'CBMS request finished');
+                refreshCbmsUI();
+            } else if (typeof showToast === 'function') {
+                showToast('Error: ' + (res && res.error || 'Submission failed'), 'error');
+            }
+        } catch (e) {
+            if (typeof showToast === 'function') showToast('Error: ' + ((e && e.message) || 'Submission failed'), 'error');
+        }
     };
     window.exportCbmsUI = async function () {
         const out = document.getElementById('cbmsResult');

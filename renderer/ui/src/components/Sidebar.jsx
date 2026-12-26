@@ -7,7 +7,7 @@ import {
     Landmark, Building2, ScrollText, BookOpen, CalendarDays, Scale, Sprout,
     Hourglass, Handshake, BarChart3, FileSpreadsheet, TrendingUp, Presentation,
     CalendarRange, Settings, Database, Stethoscope, History, LifeBuoy, LogOut,
-    PanelLeftClose, PanelLeftOpen, ChevronRight, MilkOff
+    PanelLeftClose, PanelLeftOpen, ChevronRight, MilkOff, Hash, FileCheck2
 } from 'lucide-react';
 import { NAV_GROUPS, ROLE_HIERARCHY } from '../nav';
 
@@ -17,7 +17,7 @@ const ICONS = {
     Route, LineChart, UserCog, ReceiptText, Wallet, Banknote, Truck, Coins,
     Landmark, Building2, ScrollText, BookOpen, CalendarDays, Scale, Sprout,
     Hourglass, Handshake, BarChart3, FileSpreadsheet, TrendingUp, Presentation,
-    CalendarRange, Settings, Database, Stethoscope, History, LifeBuoy
+    CalendarRange, Settings, Database, Stethoscope, History, LifeBuoy, Hash, FileCheck2
 };
 
 const STORE_COLLAPSED = 'ui.sidebarCollapsed';

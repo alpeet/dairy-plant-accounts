@@ -96,10 +96,17 @@ Additive and idempotent. No existing row is changed or deleted.
 | `node --check` on all new/modified JS files | Passed | Syntax check |
 | Historical database copy | Sales 3,243 and payments 2,314 unchanged; invoice numbers unchanged; derived Trial Balance and Balance Sheet balanced | Migration 46 only adds columns/tables |
 
+Checked in a running server with a copy of the historical database (v1.4.90):
+- Compliance Center opens from the sidebar; all tabs render (VAT invoice, credit/debit notes, ledger reports, TDS, fixed assets, attachments, CBMS).
+- Trial Balance, Balance Sheet, Cash Flow and Journal render with no runtime errors.
+- Tax invoice screen view and print/PDF HTML contain seller/buyer details, VAT breakdown, amount in words and QR; QR is fitted to its box and does not overlap text.
+- CBMS submit path: unreachable URL returns `status: failed` and saves the response; invalid sale id returns `Sale not found`.
+- Fixes found during this check: sidebar did not list the new screens; `safeRun` did not handle async results; CBMS `fy` stored `2083.0` instead of `2083/84`; invoice QR overflowed its box; screen summary rows used print-only CSS.
+
 Not tested in this session:
-- The Compliance Center screen and the tax-invoice print/PDF output were not visually inspected in a running browser/Electron window.
 - Live CBMS transmission was not tested because no credentials or official endpoint exist.
 - Real multi-user concurrency was not re-run.
+- Electron window layout was not inspected; the check used the web server UI in Chromium.
 
 ---
 

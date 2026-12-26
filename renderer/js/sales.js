@@ -708,9 +708,9 @@ function buildTaxInvoiceHtml(ti) {
                 <div class="summary-row"><span>VAT Amount:</span><span>${formatCurrency(ti.vat_amount)}</span></div>
                 <div class="summary-row" style="font-weight:700"><span>Amount in Words:</span><span>${escapeHtml(ti.amount_in_words)}</span></div>
             </div>
-            <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-top:10px">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-top:10px">
                 <div style="font-size:11px">${ti.is_tax_invoice ? 'VAT Tax Invoice' : 'Invoice'} — QR: internal invoice verification payload</div>
-                <div style="width:110px">${ti.qr_svg || ''}</div>
+                <div style="width:110px;flex:0 0 110px">${String(ti.qr_svg || '').replace('<svg ', '<svg style="display:block;width:100%;height:auto" ')}</div>
             </div>
             ${ti.footer ? `<p style="font-size:11px">${escapeHtml(ti.footer)}</p>` : ''}
         </div>`;

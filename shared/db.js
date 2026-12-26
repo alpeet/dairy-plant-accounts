@@ -1650,6 +1650,17 @@ function runMigrations(db) {
 function safeRun(fn) {
     try {
         const result = fn();
+        // Async operations (for example CBMS submit) must resolve before the
+        // result goes back over HTTP/IPC; otherwise callers receive a Promise.
+        if (result && typeof result.then === 'function') {
+            return result.then(
+                (value) => ({ success: true, data: value }),
+                (error) => {
+                    console.error('DB Error:', (error && error.message) || error);
+                    return { success: false, error: (error && error.message) || String(error) };
+                }
+            );
+        }
         return { success: true, data: result };
     } catch (error) {
         console.error('DB Error:', error.message);

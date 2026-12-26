@@ -40,6 +40,12 @@ function _fyOf(date) {
     try { return require('./documents').fiscalYearOf(date); } catch (e) { return ''; }
 }
 
+/** Fiscal year label such as 2083/84 for display and storage. */
+function _fyLabelOf(date) {
+    const fy = _fyOf(date);
+    try { return fy === '' ? '' : require('./documents').fiscalYearLabel(fy); } catch (e) { return ''; }
+}
+
 /** Build the CBMS payload for one invoice (no side effects). */
 function buildCbmsPayload(db, saleId) {
     const invoice = taxInvoice.getTaxInvoice(db, saleId);
@@ -91,12 +97,12 @@ function queueCbmsInvoice(db, saleId, userId = null) {
     }
     if (existing) {
         db.prepare("UPDATE cbms_submissions SET invoice_no=?, fy=?, payload=?, status=?, updated_at=datetime('now','localtime') WHERE id=?")
-            .run(sale.invoice_no, _fyOf(sale.date), JSON.stringify(payload), status, existing.id);
+            .run(sale.invoice_no, _fyLabelOf(sale.date), JSON.stringify(payload), status, existing.id);
         return { id: existing.id, status, invoice_no: sale.invoice_no };
     }
     const res = db.prepare(
         "INSERT INTO cbms_submissions (invoice_id, invoice_no, fy, payload, status) VALUES (?, ?, ?, ?, ?)"
-    ).run(saleId, sale.invoice_no, _fyOf(sale.date), JSON.stringify(payload), status);
+    ).run(saleId, sale.invoice_no, _fyLabelOf(sale.date), JSON.stringify(payload), status);
     logAudit(db, 'cbms_submissions', res.lastInsertRowid, 'create', null,
         { invoice_id: saleId, invoice_no: sale.invoice_no, status }, userId);
     return { id: res.lastInsertRowid, status, invoice_no: sale.invoice_no };

@@ -23,7 +23,9 @@ export const NAV_GROUPS = [
             { page: 'milk', label: 'Milk Collection', icon: 'Milk', role: 'agent' },
             { page: 'bulk-entry', label: 'Bulk Entry', icon: 'Zap', role: 'agent' },
             { page: 'cash-collection', label: 'Payment Collection', icon: 'HandCoins', role: 'operator' },
-            { page: 'payment-collection', label: 'Payment Register', icon: 'CreditCard', role: 'operator' }
+            { page: 'payment-collection', label: 'Payment Register', icon: 'CreditCard', role: 'operator' },
+            { page: 'billing-control', label: 'Billing & Voucher Control', icon: 'Hash', role: 'staff' },
+            { page: 'statutory-compliance', label: 'Statutory Compliance', icon: 'FileCheck2', role: 'staff' }
         ]
     },
     {
