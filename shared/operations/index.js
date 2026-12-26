@@ -46,6 +46,7 @@ const tds = require('./tds');
 const fixedAssets = require('./fixed_assets');
 const attachments = require('./attachments');
 const cbms = require('./cbms');
+const vatReturns = require('./vat_returns');
 const statutorySchema = require('./statutory_schema');
 
 const {
@@ -313,6 +314,13 @@ module.exports = {
     updateCbmsStatus: cbms.updateCbmsStatus,
     submitCbmsInvoice: cbms.submitCbmsInvoice,
     exportCbmsBatch: cbms.exportCbmsBatch,
+
+    // VAT return registers — Annex 13 return + party schedule, Schedule 8 purchase book, sales book
+    getVatReturn: vatReturns.getVatReturn,
+    getVatAnnex13: vatReturns.getVatAnnex13,
+    getVatSchedule8: vatReturns.getVatSchedule8,
+    getVatSalesBook: vatReturns.getVatSalesBook,
+    exportVatRegisterCsv: vatReturns.exportVatRegisterCsv,
 
     ensureStatutorySchema: statutorySchema.ensureStatutorySchema,
 

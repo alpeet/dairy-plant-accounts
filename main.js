@@ -1067,6 +1067,22 @@ authHandle('db:cbms:update-status', async (event, payload = {}) => {
     return safeRun(() => ops.updateCbmsStatus(db, payload.invoice_id, payload.status, payload.response || '', currentUser && currentUser.id));
 });
 
+authHandle('db:vat-returns:get', async (event, params = {}) => {
+    return safeRun(() => ops.getVatReturn(db, params));
+});
+authHandle('db:vat-returns:annex13', async (event, params = {}) => {
+    return safeRun(() => ops.getVatAnnex13(db, params));
+});
+authHandle('db:vat-returns:schedule8', async (event, params = {}) => {
+    return safeRun(() => ops.getVatSchedule8(db, params));
+});
+authHandle('db:vat-returns:sales-book', async (event, params = {}) => {
+    return safeRun(() => ops.getVatSalesBook(db, params));
+});
+authHandle('db:vat-returns:export', async (event, params = {}) => {
+    return safeRun(() => ops.exportVatRegisterCsv(db, params));
+});
+
 // --- Purchases ---
 authHandle('db:purchases:list', async (event, params = {}) => {
     return safeRun(() => ops.listPurchases(db, params));

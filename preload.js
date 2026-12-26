@@ -79,6 +79,11 @@ contextBridge.exposeInMainWorld('api', {
     getCbmsSubmissions: (opts) => ipcRenderer.invoke('db:cbms:list', opts || {}),
     exportCbmsBatch: (opts) => ipcRenderer.invoke('db:cbms:export', opts || {}),
     updateCbmsStatus: (payload) => ipcRenderer.invoke('db:cbms:update-status', payload),
+    getVatReturn: (opts) => ipcRenderer.invoke('db:vat-returns:get', opts || {}),
+    getVatAnnex13: (opts) => ipcRenderer.invoke('db:vat-returns:annex13', opts || {}),
+    getVatSchedule8: (opts) => ipcRenderer.invoke('db:vat-returns:schedule8', opts || {}),
+    getVatSalesBook: (opts) => ipcRenderer.invoke('db:vat-returns:sales-book', opts || {}),
+    exportVatRegisterCsv: (opts) => ipcRenderer.invoke('db:vat-returns:export', opts || {}),
 
     // Purchases
     getPurchases: (opts) => ipcRenderer.invoke('db:purchases:list', opts),

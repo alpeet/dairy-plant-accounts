@@ -1476,6 +1476,23 @@ app.post('/api/cbms/update-status', requireRole('accountant'), (req, res) => {
     res.json(safeRun(() => ops.updateCbmsStatus(db, req.body.invoice_id, req.body.status, req.body.response || '', req.user?.id || null)));
 });
 
+// VAT return registers — Annex 13 and Schedule 8 (read-only, CSV export)
+app.post('/api/vat-returns/get', requireRole('staff'), (req, res) => {
+    res.json(safeRun(() => ops.getVatReturn(db, req.body || {})));
+});
+app.post('/api/vat-returns/annex13', requireRole('staff'), (req, res) => {
+    res.json(safeRun(() => ops.getVatAnnex13(db, req.body || {})));
+});
+app.post('/api/vat-returns/schedule8', requireRole('staff'), (req, res) => {
+    res.json(safeRun(() => ops.getVatSchedule8(db, req.body || {})));
+});
+app.post('/api/vat-returns/sales-book', requireRole('staff'), (req, res) => {
+    res.json(safeRun(() => ops.getVatSalesBook(db, req.body || {})));
+});
+app.post('/api/vat-returns/export', requireRole('staff'), (req, res) => {
+    res.json(safeRun(() => ops.exportVatRegisterCsv(db, req.body || {})));
+});
+
 // ──────────────────────────────────────────────────────────────
 // Purchases
 // ──────────────────────────────────────────────────────────────

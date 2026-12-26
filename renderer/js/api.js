@@ -161,6 +161,11 @@ if (typeof location !== 'undefined' && location.protocol === 'file:') {
         getCbmsSubmissions: (opts) => apiPost('/cbms/list', opts || {}),
         exportCbmsBatch: (opts) => apiPost('/cbms/export', opts || {}),
         updateCbmsStatus: (payload) => apiPost('/cbms/update-status', payload || {}),
+        getVatReturn: (opts) => apiPost('/vat-returns/get', opts || {}),
+        getVatAnnex13: (opts) => apiPost('/vat-returns/annex13', opts || {}),
+        getVatSchedule8: (opts) => apiPost('/vat-returns/schedule8', opts || {}),
+        getVatSalesBook: (opts) => apiPost('/vat-returns/sales-book', opts || {}),
+        exportVatRegisterCsv: (opts) => apiPost('/vat-returns/export', opts || {}),
 
         // Purchases
         getPurchases: (opts) => apiPost('/purchases/list', opts || {}),

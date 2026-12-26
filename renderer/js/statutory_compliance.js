@@ -6,7 +6,7 @@
  * CBMS export queue.
  */
 (function () {
-    const S = { settings: null, tab: 'invoice', parties: [], products: [] };
+    const S = { settings: null, tab: 'invoice', parties: [], products: [], vatKind: null, vatFrom: '', vatTo: '', vatPrev: 0, vatHtml: '' };
 
     function h(v) { return (typeof escapeHtml === 'function') ? escapeHtml(String(v == null ? '' : v)) : String(v == null ? '' : v); }
     function money(v) { return (typeof formatCurrency === 'function') ? formatCurrency(Number(v) || 0) : (Number(v) || 0).toFixed(2); }
@@ -55,6 +55,7 @@
         const tabs = [
             ['invoice', 'VAT Tax Invoice'],
             ['notes', 'Credit / Debit Notes'],
+            ['vat', 'VAT Returns (Annex 13 / Schedule 8)'],
             ['ledger', 'Journal / Trial Balance / Balance Sheet'],
             ['tds', 'TDS'],
             ['assets', 'Fixed Assets'],
@@ -106,6 +107,7 @@
         if (!body) return;
         if (S.tab === 'invoice') return drawInvoiceTab(body);
         if (S.tab === 'notes') return drawNotesTab(body);
+        if (S.tab === 'vat') return drawVatTab(body);
         if (S.tab === 'ledger') return drawLedgerTab(body);
         if (S.tab === 'tds') return drawTdsTab(body);
         if (S.tab === 'assets') return drawAssetsTab(body);
@@ -233,6 +235,137 @@
         const res = await window.api.cancelCreditNote({ id, reason_code: 'other', reason_text: reason });
         if (res && res.success) refreshNotesUI();
         else if (typeof showToast === 'function') showToast('Error: ' + (res && res.error || 'Could not cancel'), 'error');
+    };
+
+    // ── VAT return registers (Annex 13 and Schedule 8) ──
+    function drawVatTab(body) {
+        const initial = S.vatHtml || '<div style="color:var(--text-light)">Choose a BS period and open a register. All figures come from saved sales, purchases and credit/debit notes. Nothing is changed.</div>';
+        body.innerHTML = `
+            <div class="card" style="margin-bottom:16px">
+                <div class="card-header"><h2>VAT Return Registers</h2><span style="font-size:12px;color:var(--text-light)">Read-only. Export CSV gives a working register for your accountant; it is not an IRD upload file.</span></div>
+                <div style="padding:16px;display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end">
+                    <div class="form-group" style="margin:0"><label>From (BS)</label><input class="form-control" id="vatFrom" placeholder="2083-04-01" value="${h(S.vatFrom || '')}"></div>
+                    <div class="form-group" style="margin:0"><label>To (BS)</label><input class="form-control" id="vatTo" placeholder="2083-04-32" value="${h(S.vatTo || (typeof today === 'function' ? today() : ''))}"></div>
+                    <div class="form-group" style="margin:0"><label>Previous credit (Rs)</label><input class="form-control" id="vatPrev" type="number" step="0.01" value="${h(S.vatPrev != null ? S.vatPrev : '0')}" style="width:150px"></div>
+                </div>
+                <div style="padding:0 16px 16px;display:flex;gap:8px;flex-wrap:wrap">
+                    <button class="btn btn-primary" onclick="runVatUI('vat_return')">VAT Return (Annex 13)</button>
+                    <button class="btn btn-secondary" onclick="runVatUI('annex13')">Annex 13 Party Schedule</button>
+                    <button class="btn btn-secondary" onclick="runVatUI('schedule8')">Schedule 8 Purchase Book</button>
+                    <button class="btn btn-secondary" onclick="runVatUI('sales_book')">Sales Book</button>
+                    <button class="btn btn-secondary" id="vatExportBtn" onclick="exportVatUI()" ${S.vatKind ? '' : 'disabled'}>Export CSV</button>
+                </div>
+            </div>
+            <div class="card"><div id="vatResult" style="padding:16px">${initial}</div></div>`;
+    }
+
+    function vatNotesHtml(d) {
+        const list = [...(d.return_notes || []), ...(d.notes || [])];
+        if (!list.length) return '';
+        return `<div style="margin-top:12px;font-size:12px;color:var(--text-light)">${list.map(n => `<div>• ${h(n)}</div>`).join('')}</div>`;
+    }
+
+    function buildVatHtml(kind, d) {
+        const head = `<div style="margin-bottom:10px;font-size:13px"><strong>${h(d.title)}</strong> — Period: ${h(d.period.from_date || 'start')} to ${h(d.period.to_date || 'end')}${d.seller && d.seller.name ? ' — ' + h(d.seller.name) : ''}${d.seller && d.seller.pan ? ' (PAN ' + h(d.seller.pan) + ')' : ''}</div>`;
+        if (kind === 'vat_return') {
+            const t = d.totals;
+            const rows = d.boxes.map(b => `<tr${b.code === '4' ? ' style="font-weight:700"' : ''}><td>${h(b.code)}</td><td>${h(b.label)}</td><td class="text-right">${money(b.value)}</td><td class="text-right">${money(b.credit)}</td><td class="text-right">${money(b.debit)}</td></tr>`).join('');
+            const netLine = (label, val) => `<div style="display:flex;justify-content:space-between;padding:3px 0"><span>${label}</span><span>${money(val)}</span></div>`;
+            return `${head}
+                <div class="table-container"><table>
+                    <thead><tr><th>Box</th><th>Particulars</th><th class="text-right">Transaction value</th><th class="text-right">Purchase tax credit</th><th class="text-right">Sales tax debit</th></tr></thead>
+                    <tbody>${rows}</tbody>
+                </table></div>
+                <div style="max-width:520px;margin:12px 0">
+                    ${netLine('5. Debit-Credit (net)', t.debit_credit)}
+                    ${netLine('6. Previous credit', t.previous_credit)}
+                    <div style="display:flex;justify-content:space-between;padding:3px 0;font-weight:700"><span>7. Net tax payable</span><span>${money(t.net_payable)}</span></div>
+                    ${t.carried_forward > 0 ? netLine('Credit carried forward', t.carried_forward) : ''}
+                </div>
+                <div style="font-size:13px">Sales invoices: <strong>${d.counts.sales_invoices}</strong> | Credit notes: <strong>${d.counts.credit_notes}</strong> | Purchase bills: <strong>${d.counts.purchase_bills}</strong> | Debit notes: <strong>${d.counts.debit_notes}</strong></div>
+                ${vatNotesHtml(d)}`;
+        }
+        if (kind === 'annex13') {
+            const t = d.totals;
+            if (!d.rows.length) return `${head}<div style="color:var(--text-light)">No sales or purchases in this period.</div>${vatNotesHtml(d)}`;
+            const body = d.rows.map(r => `<tr><td>${h(r.name)}</td><td>${h(r.pan || '-')}</td><td>${h(r.party_type || '')}</td><td class="text-right">${money(r.opening_balance)}</td><td class="text-right">${money(r.closing_balance)}</td><td class="text-right">${money(r.sales_taxable)}</td><td class="text-right">${money(r.sales_exempt)}</td><td class="text-right">${money(r.sales_vat)}</td><td class="text-right">${money(r.sales_total)}</td><td class="text-right">${money(r.purchases_taxable)}</td><td class="text-right">${money(r.purchases_exempt)}</td><td class="text-right">${money(r.purchases_vat)}</td><td class="text-right">${money(r.purchases_total)}</td></tr>`).join('');
+            return `${head}
+                <div class="table-container"><table>
+                    <thead><tr><th rowspan="2">Party</th><th rowspan="2">PAN/VAT</th><th rowspan="2">Type</th><th rowspan="2" class="text-right">Opening balance</th><th rowspan="2" class="text-right">Closing balance</th><th colspan="4" style="text-align:center">Sales</th><th colspan="4" style="text-align:center">Purchases</th></tr>
+                    <tr><th class="text-right">Taxable</th><th class="text-right">Exempt</th><th class="text-right">VAT</th><th class="text-right">Total</th><th class="text-right">Taxable</th><th class="text-right">Exempt</th><th class="text-right">VAT</th><th class="text-right">Total</th></tr></thead>
+                    <tbody>${body}</tbody>
+                    <tfoot><tr><th colspan="3">Total (${t.parties} parties)</th><th class="text-right">${money(t.opening_balance)}</th><th class="text-right">${money(t.closing_balance)}</th><th class="text-right">${money(t.sales_taxable)}</th><th class="text-right">${money(t.sales_exempt)}</th><th class="text-right">${money(t.sales_vat)}</th><th class="text-right">${money(t.sales_total)}</th><th class="text-right">${money(t.purchases_taxable)}</th><th class="text-right">${money(t.purchases_exempt)}</th><th class="text-right">${money(t.purchases_vat)}</th><th class="text-right">${money(t.purchases_total)}</th></tr></tfoot>
+                </table></div>
+                ${vatNotesHtml(d)}`;
+        }
+        if (kind === 'schedule8') {
+            const t = d.totals;
+            if (!d.rows.length) return `${head}<div style="color:var(--text-light)">No purchase bills or debit notes in this period.</div>${vatNotesHtml(d)}`;
+            const body = d.rows.map(r => `<tr><td>${h(r.date)}</td><td>${h(r.type)}</td><td>${h(r.doc_no)}</td><td>${h(r.party_name)}</td><td>${h(r.party_pan || '-')}</td><td class="text-right">${money(r.total_amount)}</td><td class="text-right">${money(r.taxable_amount)}</td><td class="text-right">${money(r.tax_amount)}</td><td class="text-right">${money(r.exempt_amount)}</td><td class="text-right">${money(r.capital_amount)}</td><td class="text-right">${money(r.capital_tax)}</td></tr>`).join('');
+            return `${head}
+                <div class="table-container"><table>
+                    <thead><tr><th>Date (BS)</th><th>Type</th><th>Bill / Note No</th><th>Supplier</th><th>Supplier PAN/VAT</th><th class="text-right">Total purchase amount</th><th class="text-right">Taxable purchase</th><th class="text-right">Taxable purchase tax</th><th class="text-right">Tax exempted purchase</th><th class="text-right">Capitalized taxable</th><th class="text-right">Capital tax</th></tr></thead>
+                    <tbody>${body}</tbody>
+                    <tfoot><tr><th colspan="5">Total</th><th class="text-right">${money(t.total_amount)}</th><th class="text-right">${money(t.taxable_amount)}</th><th class="text-right">${money(t.tax_amount)}</th><th class="text-right">${money(t.exempt_amount)}</th><th class="text-right">${money(t.capital_amount)}</th><th class="text-right">${money(t.capital_tax)}</th></tr></tfoot>
+                </table></div>
+                ${vatNotesHtml(d)}`;
+        }
+        const t = d.totals;
+        if (!d.rows.length) return `${head}<div style="color:var(--text-light)">No sales invoices or credit notes in this period.</div>${vatNotesHtml(d)}`;
+        const body = d.rows.map(r => `<tr><td>${h(r.date)}</td><td>${h(r.type)}</td><td>${h(r.doc_no)}</td><td>${h(r.party_name)}</td><td>${h(r.party_pan || '-')}</td><td class="text-right">${money(r.total)}</td><td class="text-right">${money(r.exempt)}</td><td class="text-right">${money(r.taxable)}</td><td class="text-right">${money(r.vat)}</td></tr>`).join('');
+        return `${head}
+            <div class="table-container"><table>
+                <thead><tr><th>Date (BS)</th><th>Type</th><th>Invoice / Note No</th><th>Buyer</th><th>Buyer PAN/VAT</th><th class="text-right">Total sales</th><th class="text-right">Exempt / zero-rated</th><th class="text-right">Taxable sales</th><th class="text-right">VAT</th></tr></thead>
+                <tbody>${body}</tbody>
+                <tfoot><tr><th colspan="5">Total</th><th class="text-right">${money(t.total)}</th><th class="text-right">${money(t.exempt)}</th><th class="text-right">${money(t.taxable)}</th><th class="text-right">${money(t.vat)}</th></tr></tfoot>
+            </table></div>
+            ${vatNotesHtml(d)}`;
+    }
+
+    window.runVatUI = async function (kind) {
+        S.vatFrom = document.getElementById('vatFrom')?.value || '';
+        S.vatTo = document.getElementById('vatTo')?.value || '';
+        S.vatPrev = Number(document.getElementById('vatPrev')?.value || 0);
+        S.vatKind = kind;
+        const out = document.getElementById('vatResult');
+        if (out) out.innerHTML = 'Loading...';
+        const params = { from_date: S.vatFrom, to_date: S.vatTo, previous_credit: S.vatPrev };
+        try {
+            let res;
+            if (kind === 'vat_return') res = await window.api.getVatReturn(params);
+            else if (kind === 'annex13') res = await window.api.getVatAnnex13(params);
+            else if (kind === 'schedule8') res = await window.api.getVatSchedule8(params);
+            else res = await window.api.getVatSalesBook(params);
+            if (!res || !res.success) {
+                S.vatHtml = `<div class="error">${h(res && res.error || 'Could not build the register')}</div>`;
+            } else {
+                S.vatHtml = buildVatHtml(kind, res.data);
+            }
+        } catch (e) {
+            S.vatHtml = `<div class="error">${h((e && e.message) || 'Could not build the register')}</div>`;
+        }
+        if (out) out.innerHTML = S.vatHtml;
+        const btn = document.getElementById('vatExportBtn');
+        if (btn) btn.disabled = !S.vatKind || /class="error"/.test(S.vatHtml || '');
+    };
+
+    window.exportVatUI = async function () {
+        if (!S.vatKind) { if (typeof showToast === 'function') showToast('Open a register first', 'error'); return; }
+        try {
+            const res = await window.api.exportVatRegisterCsv({ register: S.vatKind, from_date: S.vatFrom || '', to_date: S.vatTo || '', previous_credit: S.vatPrev || 0 });
+            if (!res || !res.success) { if (typeof showToast === 'function') showToast('Error: ' + (res && res.error || 'Export failed'), 'error'); return; }
+            const d = res.data || {};
+            const blob = new Blob(['\ufeff' + (d.csv || '')], { type: 'text/csv;charset=utf-8;' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = d.filename || 'VAT_Register.csv';
+            a.click();
+            setTimeout(() => URL.revokeObjectURL(url), 2000);
+            if (typeof showToast === 'function') showToast('Exported ' + (d.filename || 'VAT_Register.csv'));
+        } catch (e) {
+            if (typeof showToast === 'function') showToast('Error: ' + ((e && e.message) || 'Export failed'), 'error');
+        }
     };
 
     // ── General ledger reports ──
