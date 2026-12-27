@@ -22,7 +22,7 @@ const COLUMNS = {
     samples: [
         ['sample_no', 'Sample ID'], ['collection_date', 'Collection Date'], ['collection_time', 'Time'],
         ['party_name_display', 'Supplier'], ['party_code_display', 'Code'], ['sample_type', 'Type'],
-        ['quantity_liters', 'Litres'], ['sample_temperature', 'Sample °C'], ['route_name', 'Collection Centre'],
+        ['shift', 'Shift'], ['quantity_liters', 'Litres'], ['sample_temperature', 'Sample °C'], ['route_name', 'Collection Centre'],
         ['collection_id', 'Collection Ref'], ['testing_date', 'Testing Date'], ['testing_time', 'Testing Time'],
         ['technician', 'Technician'], ['analyser_fat', 'Analyser Fat %'], ['analyser_snf', 'Analyser SNF %'],
         ['gerber_fat', 'Gerber Fat %'], ['observed_lr', 'Observed LR'], ['corrected_lr', 'Corrected LR'],
@@ -38,13 +38,17 @@ const COLUMNS = {
     ],
     lactometer: [
         ['sample_no', 'Sample ID'], ['collection_date', 'Date'], ['party_name', 'Supplier'],
-        ['observed_lr', 'Observed LR'], ['actual_temperature', 'Actual °C'],
+        ['clr_mode', 'CLR Mode'], ['observed_lr', 'Observed LR'], ['manual_clr', 'Manual CLR'],
+        ['actual_temperature', 'Actual °C'],
         ['calibration_temperature', 'Calibration °C'], ['temperature_difference', 'Temp Difference'],
         ['temperature_correction', 'Temperature Correction'], ['corrected_lr', 'Corrected LR'],
         ['correction_method', 'Correction Method'], ['correction_factor', 'Correction Factor'],
-        ['fat_source', 'Fat Source'], ['fat_value', 'Fat %'], ['est_snf', 'Estimated SNF %'],
+        ['fat_source', 'Fat Source'], ['fat_value', 'Fat %'], ['est_snf', 'SNF %'],
+        ['snf_source', 'SNF Source'], ['manual_snf', 'Manual SNF %'], ['manual_reason', 'Manual Reason'],
+        ['display_decimals', 'Display Decimals'], ['flag_status', 'Flag Status'], ['flags', 'Flags'],
         ['total_solids', 'Total Solids %'], ['specific_gravity', 'Specific Gravity'],
-        ['formula_version', 'Formula Version'], ['calculated_at', 'Calculated At']
+        ['formula_version', 'Formula Version'], ['technician', 'Performed By'],
+        ['approved_by', 'Approved By'], ['approved_at', 'Approved At'], ['calculated_at', 'Calculated At']
     ],
     gerber: [
         ['sample_no', 'Sample ID'], ['collection_date', 'Date'], ['party_name', 'Supplier'],

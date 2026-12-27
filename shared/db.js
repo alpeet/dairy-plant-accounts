@@ -1619,6 +1619,16 @@ function runMigrations(db) {
         console.log('Migration 47 (period locks) skipped:', e47.message);
     }
 
+    // Migration 48: Fat / CLR / SNF laboratory calculator — additive columns
+    // for CLR mode, manual SNF, flags, approval and sample shift. No existing
+    // laboratory row is rewritten.
+    try {
+        const labModule = require('./operations/lab');
+        labModule.ensureLabTables(db);
+    } catch (e48) {
+        console.log('Migration 48 (lab SNF calculator) skipped:', e48.message);
+    }
+
     // Backfill any parties that are still missing party_code (runs every startup)
     // This catches parties created by seed scripts, imports, or initial bulk inserts
     try {

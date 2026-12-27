@@ -419,6 +419,8 @@ module.exports = {
     listLabCollections: lab.listCollectionsForLab,
     saveLabAnalyserTest: lab.saveAnalyserTest,
     saveLabLactometerTest: lab.saveLactometerTest,
+    previewLabSnf: lab.previewLabSnf,
+    approveLabResult: lab.approveLabResult,
     saveLabGerberTest: lab.saveGerberTest,
     saveLabFreshnessTest: lab.saveFreshnessTest,
     saveLabAdulterationTest: lab.saveAdulterationTest,
@@ -435,6 +437,7 @@ module.exports = {
     saveLabEquipment: lab.saveEquipment,
     deleteLabEquipment: lab.deleteEquipment,
     LAB_REPORT_TITLES: lab.REPORT_TITLES,
+    LAB_PREVIEW_SNF: lab.previewLabSnf,
     LAB_ADULTERATION_LABELS: lab.ADULTERATION_LABELS,
 
     // Monthly Report (BS range / month) + prepaid expenses

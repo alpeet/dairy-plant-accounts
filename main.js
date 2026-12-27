@@ -1204,6 +1204,14 @@ authHandle('db:lab:lactometer', async (event, data) => {
     return safeRun(() => ops.saveLabLactometerTest(db, data || {}, currentUser && currentUser.id));
 });
 
+authHandle('db:lab:preview', async (event, data) => {
+    return safeRun(() => ops.previewLabSnf(db, data || {}));
+});
+
+authHandle('db:lab:approve', async (event, data) => {
+    return safeRun(() => ops.approveLabResult(db, data || {}, currentUser && currentUser.id));
+});
+
 authHandle('db:lab:gerber', async (event, data) => {
     return safeRun(() => ops.saveLabGerberTest(db, data || {}, currentUser && currentUser.id));
 });

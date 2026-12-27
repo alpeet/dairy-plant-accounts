@@ -245,6 +245,8 @@ if (typeof location !== 'undefined' && location.protocol === 'file:') {
         getLabCollections: (opts) => apiPost('/lab/collections', opts || {}),
         saveLabAnalyser: (data) => apiPost('/lab/analyser', data),
         saveLabLactometer: (data) => apiPost('/lab/lactometer', data),
+        previewLabSnf: (data) => apiPost('/lab/preview', data),
+        approveLabResult: (data) => apiPost('/lab/approve', data),
         saveLabGerber: (data) => apiPost('/lab/gerber', data),
         saveLabFreshness: (data) => apiPost('/lab/freshness', data),
         saveLabAdulteration: (data) => apiPost('/lab/adulteration', data),

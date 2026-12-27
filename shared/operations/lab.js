@@ -82,13 +82,29 @@ const DEFAULT_SETTINGS = {
         correction_factor: 0.2,
         valid_temp_min: 5,
         valid_temp_max: 40,
-        correction_table: []
+        correction_table: [],
+        clr_mode: 'auto'
     },
     snf: {
         formula_version: 'richmond-v1',
         lr_divisor: 4,
         fat_coefficient: 0.21,
-        constant: 0.36
+        constant: 0.36,
+        display_decimals: 2
+    },
+    // Configurable laboratory validity ranges. Values outside these are still
+    // saved but flagged as unusual for review.
+    validation: {
+        fat_min: 0.5,
+        fat_max: 15,
+        clr_min: 15,
+        clr_max: 45,
+        snf_min: 4,
+        snf_max: 14
+    },
+    // Low-SNF alert threshold for the laboratory reports.
+    alerts: {
+        low_snf: 8.0
     },
     gerber: {
         duplicate_tolerance: 0.10,
@@ -143,6 +159,13 @@ function flatten(obj, prefix = '', out = {}) {
 // Schema
 // ─────────────────────────────────────────────────────────────────────────────
 
+function ensureColumn(db, table, col, ddl) {
+    try {
+        const cols = db.prepare(`PRAGMA table_info(${table})`).all().map(c => c.name);
+        if (!cols.includes(col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${ddl}`);
+    } catch (e) { /* table may not exist in a minimal test database */ }
+}
+
 function ensureLabTables(db) {
     db.exec(`
         CREATE TABLE IF NOT EXISTS lab_samples (
@@ -157,6 +180,7 @@ function ensureLabTables(db) {
             collection_date TEXT DEFAULT '',
             collection_time TEXT DEFAULT '',
             sample_type TEXT DEFAULT 'cow',
+            shift TEXT DEFAULT '',
             quantity_liters REAL DEFAULT 0,
             sample_temperature REAL DEFAULT NULL,
             testing_date TEXT DEFAULT '',
@@ -197,6 +221,8 @@ function ensureLabTables(db) {
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             sample_id INTEGER NOT NULL UNIQUE,
             observed_lr REAL DEFAULT NULL,
+            clr_mode TEXT DEFAULT 'auto',
+            manual_clr REAL DEFAULT NULL,
             actual_temperature REAL DEFAULT NULL,
             calibration_temperature REAL DEFAULT NULL,
             correction_method TEXT DEFAULT 'linear',
@@ -209,11 +235,19 @@ function ensureLabTables(db) {
             fat_source TEXT DEFAULT '',
             fat_value REAL DEFAULT NULL,
             est_snf REAL DEFAULT NULL,
+            snf_source TEXT DEFAULT 'calculated',
+            manual_snf REAL DEFAULT NULL,
+            manual_reason TEXT DEFAULT '',
+            display_decimals INTEGER DEFAULT 2,
+            flag_status TEXT DEFAULT 'normal',
+            flags TEXT DEFAULT '[]',
             total_solids REAL DEFAULT NULL,
             specific_gravity REAL DEFAULT NULL,
             formula_version TEXT DEFAULT '',
             formula_snapshot TEXT DEFAULT '',
             technician TEXT DEFAULT '',
+            approved_by TEXT DEFAULT '',
+            approved_at TEXT DEFAULT '',
             calculated_at TEXT DEFAULT '',
             created_at TEXT DEFAULT (datetime('now','localtime')),
             updated_at TEXT DEFAULT (datetime('now','localtime'))
@@ -398,6 +432,21 @@ function ensureLabTables(db) {
         CREATE INDEX IF NOT EXISTS idx_lab_history_sample ON lab_calculation_history(sample_id);
     `);
 
+    // Additive columns for databases created before this module version.
+    ensureColumn(db, 'lab_samples', 'shift', "shift TEXT DEFAULT ''");
+    for (const [col, ddl] of [
+        ['clr_mode', "clr_mode TEXT DEFAULT 'auto'"],
+        ['manual_clr', 'manual_clr REAL DEFAULT NULL'],
+        ['snf_source', "snf_source TEXT DEFAULT 'calculated'"],
+        ['manual_snf', 'manual_snf REAL DEFAULT NULL'],
+        ['manual_reason', "manual_reason TEXT DEFAULT ''"],
+        ['display_decimals', 'display_decimals INTEGER DEFAULT 2'],
+        ['flag_status', "flag_status TEXT DEFAULT 'normal'"],
+        ['flags', "flags TEXT DEFAULT '[]'"],
+        ['approved_by', "approved_by TEXT DEFAULT ''"],
+        ['approved_at', "approved_at TEXT DEFAULT ''"]
+    ]) ensureColumn(db, 'lab_lactometer_tests', col, ddl);
+
     // Seed every default once; an existing value is never overwritten.
     const insert = db.prepare('INSERT OR IGNORE INTO lab_settings (key, value) VALUES (?, ?)');
     const flat = flatten(DEFAULT_SETTINGS);
@@ -477,23 +526,47 @@ function computeLactometer(input = {}, settings = null) {
     const factor = n(input.correction_factor) !== null ? n(input.correction_factor) : n(s.correction_factor);
     const min = n(input.valid_temp_min) !== null ? n(input.valid_temp_min) : (n(s.valid_temp_min) !== null ? n(s.valid_temp_min) : 5);
     const max = n(input.valid_temp_max) !== null ? n(input.valid_temp_max) : (n(s.valid_temp_max) !== null ? n(s.valid_temp_max) : 40);
+    const mode = str(input.clr_mode) === 'manual' ? 'manual' : 'auto';
 
     const out = {
         ok: false,
         error: null,
+        clr_mode: mode,
         observed_lr: observed,
+        manual_clr: null,
         actual_temperature: temperature,
         calibration_temperature: calibration,
-        correction_method: method,
-        correction_factor: factor,
+        correction_method: mode === 'manual' ? 'manual' : method,
+        correction_factor: mode === 'manual' ? null : factor,
         temperature_difference: null,
         temperature_correction: null,
         corrected_lr: null,
         in_valid_range: true
     };
 
+    if (mode === 'manual') {
+        // The user already applied the temperature correction. Never correct again.
+        const manual = n(input.corrected_clr !== undefined && input.corrected_clr !== '' ? input.corrected_clr : input.manual_clr);
+        out.manual_clr = manual;
+        if (manual === null) { out.error = 'Corrected lactometer reading (CLR) is required in manual CLR mode.'; return out; }
+        if (manual <= 0) { out.error = 'Corrected lactometer reading must be greater than zero.'; return out; }
+        if (observed !== null && observed <= 0) { out.error = 'Observed lactometer reading must be greater than zero.'; return out; }
+        if (temperature !== null && temperature < 0) { out.error = 'Milk temperature cannot be negative.'; return out; }
+        if (input.manual_clr !== undefined && input.manual_clr !== null && input.manual_clr !== '' && !Number.isFinite(Number(input.manual_clr))) {
+            out.error = 'Corrected lactometer reading must be numeric.'; return out;
+        }
+        if (temperature !== null && (temperature < min || temperature > max)) out.in_valid_range = false;
+        if (temperature !== null && calibration !== null) out.temperature_difference = round(temperature - calibration, 4);
+        out.correction_method = 'manual';
+        out.temperature_correction = null;
+        out.corrected_lr = round(manual, 4);
+        out.ok = true;
+        return out;
+    }
+
     if (observed === null) { out.error = 'Observed lactometer reading is required.'; return out; }
     if (observed <= 0) { out.error = 'Observed lactometer reading must be greater than zero.'; return out; }
+    if (temperature !== null && temperature < 0) { out.error = 'Milk temperature cannot be negative.'; return out; }
     if (temperature === null) { out.error = 'Actual milk temperature is required — no correction can be calculated without it.'; return out; }
     if (calibration === null) { out.error = 'Lactometer calibration temperature is required.'; return out; }
 
@@ -548,20 +621,33 @@ function computeLactometer(input = {}, settings = null) {
     return out;
 }
 
+/** Richmond's formula string for display, built from the configured settings. */
+function formulaText(settings = null) {
+    const s = (settings && settings.snf) || DEFAULT_SETTINGS.snf;
+    const divisor = n(s.lr_divisor) || 4;
+    const fatCoef = n(s.fat_coefficient) !== null ? n(s.fat_coefficient) : 0.21;
+    const constant = n(s.constant) !== null ? n(s.constant) : 0.36;
+    return `SNF = (CLR / ${divisor}) + (${fatCoef} × Fat) + ${constant}`;
+}
+
 /**
- * Richmond's formula for ESTIMATED SNF. Coefficients come from the versioned
- * settings; this is not a laboratory measurement.
+ * Richmond's formula for ESTIMATED SNF. Coefficients and display rounding come
+ * from the versioned settings; this is not a laboratory measurement.
  */
 function computeSnf(correctedLr, fat, settings = null) {
     const s = (settings && settings.snf) || DEFAULT_SETTINGS.snf;
     const lr = n(correctedLr);
     const fatValue = n(fat);
     if (lr === null) return { ok: false, error: 'Corrected lactometer reading is required.' };
+    if (lr < 0) return { ok: false, error: 'Corrected lactometer reading cannot be negative.' };
     if (fatValue === null) return { ok: false, error: 'A fat value is required to estimate SNF.' };
+    if (fatValue < 0) return { ok: false, error: 'Fat % cannot be negative.' };
 
     const divisor = n(s.lr_divisor) || 4;
     const fatCoefficient = n(s.fat_coefficient) !== null ? n(s.fat_coefficient) : 0.21;
     const constant = n(s.constant) !== null ? n(s.constant) : 0.36;
+    const decimalsRaw = n(s.display_decimals);
+    const displayDecimals = decimalsRaw === null ? 2 : Math.max(0, Math.min(4, Math.round(decimalsRaw)));
     const lrPart = lr / divisor;
     const fatPart = fatCoefficient * fatValue;
     const snfRaw = lrPart + fatPart + constant;
@@ -569,15 +655,75 @@ function computeSnf(correctedLr, fat, settings = null) {
     return {
         ok: true,
         formula_version: str(s.formula_version) || 'richmond-v1',
+        formula_text: formulaText(settings),
         coefficients: { lr_divisor: divisor, fat_coefficient: fatCoefficient, constant },
+        display_decimals: displayDecimals,
         lr_part: round(lrPart, 4),
         fat_part: round(fatPart, 4),
         constant,
-        snf_raw: round(snfRaw, 4),
-        snf_estimated: round(snfRaw, 2),
-        total_solids: round(fatValue + snfRaw, 2),
+        snf_raw: round(snfRaw, 6),
+        snf_estimated: round(snfRaw, displayDecimals),
+        total_solids: round(fatValue + snfRaw, displayDecimals),
         specific_gravity: round(1 + lr / 1000, 4),
         fat: round(fatValue, 2)
+    };
+}
+
+/**
+ * Flag unusual (but valid) laboratory readings. Hard invalid input is rejected
+ * earlier; these ranges only raise a review flag and never change a result.
+ */
+function flagLactometerResult(input = {}, settings = null) {
+    const s = (settings && settings.validation) || DEFAULT_SETTINGS.validation;
+    const flags = [];
+    const check = (label, value, min, max, unit) => {
+        if (value === null || value === undefined) return;
+        if (min !== null && value < min) flags.push(`${label} ${value}${unit} is below the usual range (${min}–${max}${unit}).`);
+        else if (max !== null && value > max) flags.push(`${label} ${value}${unit} is above the usual range (${min}–${max}${unit}).`);
+    };
+    check('Fat', n(input.fat), n(s.fat_min), n(s.fat_max), '%');
+    check('Corrected CLR', n(input.corrected_lr), n(s.clr_min), n(s.clr_max), '');
+    check('SNF', n(input.snf), n(s.snf_min), n(s.snf_max), '%');
+    const lowSnf = n(input.low_snf_alert);
+    if (lowSnf !== null && n(input.snf) !== null && n(input.snf) < lowSnf) {
+        flags.push(`Low SNF: ${n(input.snf)}% is below the alert level ${lowSnf}%.`);
+    }
+    return { status: flags.length ? 'unusual' : 'normal', flags };
+}
+
+/** Pure calculator preview used by the screen and the milk collection form. */
+function previewLabSnf(db, input = {}) {
+    const settings = getLabSettings(db);
+    const lacto = computeLactometer(input, settings);
+    if (!lacto.ok) return { ok: false, error: lacto.error, settings_used: settings };
+    const fat = n(input.fat !== undefined ? input.fat : input.fat_value);
+    if (fat === null) return { ok: false, error: 'Fat % is required.', lactometer: lacto };
+    if (fat < 0) return { ok: false, error: 'Fat % cannot be negative.', lactometer: lacto };
+    const snf = computeSnf(lacto.corrected_lr, fat, settings);
+    if (!snf.ok) return { ok: false, error: snf.error, lactometer: lacto };
+    const flag = flagLactometerResult({
+        fat, corrected_lr: lacto.corrected_lr, snf: snf.snf_estimated,
+        low_snf_alert: (settings.alerts || {}).low_snf
+    }, settings);
+    return {
+        ok: true,
+        clr_mode: lacto.clr_mode,
+        fat,
+        observed_lr: lacto.observed_lr,
+        corrected_lr: lacto.corrected_lr,
+        temperature_correction: lacto.temperature_correction,
+        actual_temperature: lacto.actual_temperature,
+        calibration_temperature: lacto.calibration_temperature,
+        snf_raw: snf.snf_raw,
+        snf: snf.snf_estimated,
+        display_decimals: snf.display_decimals,
+        total_solids: snf.total_solids,
+        specific_gravity: snf.specific_gravity,
+        formula_version: snf.formula_version,
+        formula_text: snf.formula_text,
+        flag_status: flag.status,
+        flags: flag.flags,
+        calculated_at: new Date().toISOString()
     };
 }
 
@@ -928,6 +1074,7 @@ function saveSample(db, data = {}, actorId = null) {
     let quantity = n(data.quantity_liters);
     let routeId = data.route_id ? Number(data.route_id) : null;
     let centre = str(data.centre);
+    let shift = str(data.shift);
 
     // A sample linked to a collection takes the collection's supplier and milk
     // details — the lab cannot point one farmer's sample at another's milk.
@@ -939,6 +1086,7 @@ function saveSample(db, data = {}, actorId = null) {
         sampleType = normType(collection.milk_type);
         if (quantity === null) quantity = n(collection.quantity_liters);
         if (routeId === null) routeId = collection.route_id;
+        if (!shift) shift = str(collection.shift);
         if (!collectionDate) collectionDate = collection.date;
         if (!centre && collection.route_id) {
             const route = db.prepare('SELECT name FROM routes WHERE id = ?').get(collection.route_id);
@@ -956,24 +1104,17 @@ function saveSample(db, data = {}, actorId = null) {
     if (!collectionDate) throw new Error('Collection date is required.');
     if (!partyId && !partyName) throw new Error('Select a supplier/farmer for the sample.');
 
-    const payload = [
-        partyId, partyName, partyCode, routeId, centre, collectionId,
-        collectionDate, collectionTime, sampleType, quantity === null ? 0 : quantity,
-        n(data.sample_temperature), str(data.testing_date), str(data.testing_time),
-        str(data.technician), str(data.notes) || '', str(data.status) || 'draft', actorId
-    ];
-
     const tx = db.transaction(() => {
         let sampleId = id;
         if (id) {
             const old = db.prepare('SELECT * FROM lab_samples WHERE id = ?').get(id);
             if (!old) throw new Error('Sample not found.');
             db.prepare(`UPDATE lab_samples SET party_id=?, party_name=?, party_code=?, route_id=?, centre=?,
-                collection_id=?, collection_date=?, collection_time=?, sample_type=?, quantity_liters=?,
+                collection_id=?, collection_date=?, collection_time=?, sample_type=?, shift=?, quantity_liters=?,
                 sample_temperature=?, testing_date=?, testing_time=?, technician=?, notes=?, status=?,
                 updated_at=datetime('now','localtime') WHERE id=?`).run(
                 partyId, partyName, partyCode, routeId, centre, collectionId,
-                collectionDate, collectionTime, sampleType, quantity === null ? 0 : quantity,
+                collectionDate, collectionTime, sampleType, shift, quantity === null ? 0 : quantity,
                 n(data.sample_temperature), str(data.testing_date), str(data.testing_time),
                 str(data.technician), str(data.notes) || '', str(data.status) || old.status || 'draft', id
             );
@@ -981,12 +1122,12 @@ function saveSample(db, data = {}, actorId = null) {
         } else {
             const result = db.prepare(`INSERT INTO lab_samples
                 (sample_no, party_id, party_name, party_code, route_id, centre, collection_id,
-                 collection_date, collection_time, sample_type, quantity_liters, sample_temperature,
+                 collection_date, collection_time, sample_type, shift, quantity_liters, sample_temperature,
                  testing_date, testing_time, technician, notes, status, created_by)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
                 nextSampleNoPlaceholder(),
                 partyId, partyName, partyCode, routeId, centre, collectionId,
-                collectionDate, collectionTime, sampleType, quantity === null ? 0 : quantity,
+                collectionDate, collectionTime, sampleType, shift, quantity === null ? 0 : quantity,
                 n(data.sample_temperature), str(data.testing_date), str(data.testing_time),
                 str(data.technician), str(data.notes) || '', str(data.status) || 'draft', actorId
             );
@@ -1096,9 +1237,13 @@ function saveLactometerTest(db, data = {}, actorId = null) {
     if (!sampleId) throw new Error('Sample ID is required.');
     const sample = requireSample(db, sampleId);
     const settings = getLabSettings(db);
-    if (data.calibration_temperature === undefined) data.calibration_temperature = settings.lactometer.calibration_temperature;
-    if (data.correction_method === undefined) data.correction_method = settings.lactometer.correction_method;
-    if (data.correction_factor === undefined) data.correction_factor = settings.lactometer.correction_factor;
+    const clrMode = str(data.clr_mode) === 'manual' ? 'manual' : 'auto';
+    if (data.clr_mode === undefined) data.clr_mode = clrMode;
+    if (clrMode === 'auto') {
+        if (data.calibration_temperature === undefined) data.calibration_temperature = settings.lactometer.calibration_temperature;
+        if (data.correction_method === undefined) data.correction_method = settings.lactometer.correction_method;
+        if (data.correction_factor === undefined) data.correction_factor = settings.lactometer.correction_factor;
+    }
 
     const lacto = computeLactometer(data, settings);
     if (!lacto.ok) throw new Error(lacto.error);
@@ -1114,68 +1259,137 @@ function saveLactometerTest(db, data = {}, actorId = null) {
         fatValue = gerber ? n(gerber.average_fat) : null;
         if (fatValue === null) throw new Error('No Gerber fat reading exists for this sample.');
     } else {
+        if (data.fat_value !== undefined && data.fat_value !== null && data.fat_value !== '' && n(data.fat_value) === null) {
+            throw new Error('Fat % must be a number.');
+        }
         fatValue = n(data.fat_value);
     }
     if (fatValue === null) throw new Error('A fat value is required to estimate SNF.');
+    if (fatValue < 0) throw new Error('Fat % cannot be negative.');
 
-    const snf = computeSnf(lacto.corrected_lr, fatValue, settings);
-    if (!snf.ok) throw new Error(snf.error);
+    const calcSnf = computeSnf(lacto.corrected_lr, fatValue, settings);
+    if (!calcSnf.ok) throw new Error(calcSnf.error);
+
+    // A manually entered SNF is stored separately and never replaces the
+    // formula result without a reason. The original calculation is kept in
+    // lab_calculation_history.
+    const old = db.prepare('SELECT * FROM lab_lactometer_tests WHERE sample_id = ?').get(sampleId);
+    const snfSource = str(data.snf_source) === 'manual' ? 'manual' : 'calculated';
+    let manualSnf = null;
+    let manualReason = '';
+    let finalSnf = calcSnf.snf_estimated;
+    if (snfSource === 'manual') {
+        manualSnf = n(data.manual_snf);
+        if (manualSnf === null) throw new Error('Enter the manually measured SNF %.');
+        if (manualSnf < 0) throw new Error('SNF % cannot be negative.');
+        if (manualSnf > 100) throw new Error('SNF % cannot exceed 100.');
+        manualReason = str(data.manual_reason);
+        if (!manualReason) throw new Error('A reason is required for manually entered SNF.');
+        finalSnf = round(manualSnf, calcSnf.display_decimals);
+    }
+
+    const flag = flagLactometerResult({
+        fat: fatValue, corrected_lr: lacto.corrected_lr, snf: finalSnf,
+        low_snf_alert: (settings.alerts || {}).low_snf
+    }, settings);
 
     const snapshot = JSON.stringify({
         lactometer: settings.lactometer,
         snf: settings.snf,
+        validation: settings.validation,
+        alerts: settings.alerts,
         calibration_temperature: lacto.calibration_temperature,
         correction_method: lacto.correction_method,
         correction_factor: lacto.correction_factor,
-        fat_source: source
+        clr_mode: clrMode,
+        formula_text: calcSnf.formula_text,
+        fat_source: source,
+        snf_source: snfSource
     });
 
-    const old = db.prepare('SELECT * FROM lab_lactometer_tests WHERE sample_id = ?').get(sampleId);
     const values = [
-        sampleId, lacto.observed_lr, lacto.actual_temperature, lacto.calibration_temperature,
-        lacto.correction_method, lacto.correction_factor, str(data.correction_table_version),
-        lacto.temperature_difference, lacto.temperature_correction, lacto.corrected_lr,
-        lacto.in_valid_range ? 1 : 0, source, fatValue, snf.snf_estimated, snf.total_solids,
-        snf.specific_gravity, snf.formula_version, snapshot, str(data.technician),
+        sampleId, lacto.observed_lr, clrMode, lacto.manual_clr, lacto.actual_temperature,
+        lacto.calibration_temperature, lacto.correction_method, lacto.correction_factor,
+        str(data.correction_table_version), lacto.temperature_difference, lacto.temperature_correction,
+        lacto.corrected_lr, lacto.in_valid_range ? 1 : 0, source, fatValue, finalSnf,
+        snfSource, manualSnf, manualReason, calcSnf.display_decimals, flag.status,
+        JSON.stringify(flag.flags), calcSnf.total_solids, calcSnf.specific_gravity,
+        calcSnf.formula_version, snapshot, str(data.technician),
+        str(data.approved_by) || (old && old.approved_by) || '',
+        str(data.approved_at) || (old && old.approved_at) || '',
         str(data.calculated_at) || new Date().toISOString()
     ];
     if (old) {
-        db.prepare(`UPDATE lab_lactometer_tests SET observed_lr=?, actual_temperature=?,
-            calibration_temperature=?, correction_method=?, correction_factor=?, correction_table_version=?,
-            temperature_difference=?, temperature_correction=?, corrected_lr=?, in_valid_range=?,
-            fat_source=?, fat_value=?, est_snf=?, total_solids=?, specific_gravity=?,
-            formula_version=?, formula_snapshot=?, technician=?, calculated_at=?,
-            updated_at=datetime('now','localtime') WHERE sample_id=?`).run(...values.slice(1), sampleId);
+        db.prepare(`UPDATE lab_lactometer_tests SET observed_lr=?, clr_mode=?, manual_clr=?,
+            actual_temperature=?, calibration_temperature=?, correction_method=?, correction_factor=?,
+            correction_table_version=?, temperature_difference=?, temperature_correction=?,
+            corrected_lr=?, in_valid_range=?, fat_source=?, fat_value=?, est_snf=?, snf_source=?,
+            manual_snf=?, manual_reason=?, display_decimals=?, flag_status=?, flags=?, total_solids=?,
+            specific_gravity=?, formula_version=?, formula_snapshot=?, technician=?, approved_by=?,
+            approved_at=?, calculated_at=?, updated_at=datetime('now','localtime') WHERE sample_id=?`)
+            .run(...values.slice(1), sampleId);
         logAudit(db, 'lab_lactometer_tests', old.id, 'update', old, data, actorId);
     } else {
         const result = db.prepare(`INSERT INTO lab_lactometer_tests
-            (sample_id, observed_lr, actual_temperature, calibration_temperature, correction_method,
-             correction_factor, correction_table_version, temperature_difference, temperature_correction,
-             corrected_lr, in_valid_range, fat_source, fat_value, est_snf, total_solids, specific_gravity,
-             formula_version, formula_snapshot, technician, calculated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(...values);
+            (sample_id, observed_lr, clr_mode, manual_clr, actual_temperature, calibration_temperature,
+             correction_method, correction_factor, correction_table_version, temperature_difference,
+             temperature_correction, corrected_lr, in_valid_range, fat_source, fat_value, est_snf,
+             snf_source, manual_snf, manual_reason, display_decimals, flag_status, flags, total_solids,
+             specific_gravity, formula_version, formula_snapshot, technician, approved_by, approved_at,
+             calculated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(...values);
         logAudit(db, 'lab_lactometer_tests', result.lastInsertRowid, 'create', null, data, actorId);
     }
 
-    recordHistory(db, sampleId, 'lactometer_snf', snf.formula_version, {
+    recordHistory(db, sampleId, snfSource === 'manual' ? 'manual_snf' : 'lactometer_snf', calcSnf.formula_version, {
+        clr_mode: clrMode,
         observed_lr: lacto.observed_lr,
+        manual_clr: lacto.manual_clr,
         actual_temperature: lacto.actual_temperature,
         calibration_temperature: lacto.calibration_temperature,
         correction_method: lacto.correction_method,
         correction_factor: lacto.correction_factor,
+        corrected_lr: lacto.corrected_lr,
         fat_source: source,
         fat_value: fatValue,
-        milk_type: sample.milk_type
+        snf_source: snfSource,
+        manual_snf: manualSnf,
+        milk_type: sample.sample_type || sample.milk_type
     }, {
         temperature_difference: lacto.temperature_difference,
         temperature_correction: lacto.temperature_correction,
         corrected_lr: lacto.corrected_lr,
-        est_snf: snf.snf_estimated,
-        total_solids: snf.total_solids,
-        specific_gravity: snf.specific_gravity
-    }, old ? 'recalculated' : 'calculated', actorId);
+        formula_snf: calcSnf.snf_estimated,
+        est_snf: finalSnf,
+        total_solids: calcSnf.total_solids,
+        specific_gravity: calcSnf.specific_gravity,
+        flag_status: flag.status,
+        flags: flag.flags,
+        display_decimals: calcSnf.display_decimals
+    }, snfSource === 'manual' ? ('manual SNF: ' + manualReason)
+        : (old ? 'recalculated' : 'calculated'), actorId);
 
     recomputeAssessment(db, sampleId, actorId);
+    return getSample(db, sampleId);
+}
+
+/** Record who approved a laboratory result. Keeps the previous history. */
+function approveLabResult(db, data = {}, actorId = null) {
+    ensureLabTables(db);
+    const sampleId = Number(data.sample_id);
+    if (!sampleId) throw new Error('Sample ID is required.');
+    const existing = db.prepare('SELECT * FROM lab_lactometer_tests WHERE sample_id = ?').get(sampleId);
+    if (!existing) throw new Error('No lactometer / SNF result exists for this sample.');
+    const approver = str(data.approved_by);
+    if (!approver) throw new Error('Approver name is required.');
+    const approvedAt = str(data.approved_at) || new Date().toISOString();
+    db.prepare(`UPDATE lab_lactometer_tests SET approved_by=?, approved_at=?,
+        updated_at=datetime('now','localtime') WHERE sample_id=?`).run(approver, approvedAt, sampleId);
+    logAudit(db, 'lab_lactometer_tests', existing.id, 'approve',
+        { approved_by: existing.approved_by, approved_at: existing.approved_at },
+        { approved_by: approver, approved_at: approvedAt, note: str(data.note) }, actorId);
+    recordHistory(db, sampleId, 'approval', existing.formula_version,
+        { approved_by: approver, note: str(data.note) }, { approved_at: approvedAt }, 'approved', actorId);
     return getSample(db, sampleId);
 }
 
@@ -1454,11 +1668,17 @@ function avg(list) {
     return round(nums.reduce((a, b) => a + b, 0) / nums.length, 2);
 }
 
+function lowSnfThreshold(settings = null) {
+    const a = settings && settings.alerts;
+    const v = a ? n(a.low_snf) : null;
+    return v !== null ? v : DEFAULT_SETTINGS.alerts.low_snf;
+}
+
 function getSupplierQuality(db, opts = {}) {
     ensureLabTables(db);
     const from = str(opts.from_date), to = str(opts.to_date);
     let sql = `SELECT s.*, a.fat AS analyser_fat, a.snf AS analyser_snf,
-                      l.corrected_lr, l.est_snf, l.total_solids, l.observed_lr,
+                      l.corrected_lr, l.est_snf, l.total_solids, l.observed_lr, l.fat_value,
                       g.average_fat AS gerber_fat, g.difference AS gerber_difference,
                       asm.final_status AS assessed_status
                  FROM lab_samples s
@@ -1521,10 +1741,12 @@ function getSupplierQuality(db, opts = {}) {
             if (!trendMap.has(key)) trendMap.set(key, { period: key, samples: [] });
             trendMap.get(key).samples.push(s);
         }
+        const fatOf = (x) => n(x.gerber_fat) !== null ? x.gerber_fat
+            : (n(x.analyser_fat) !== null ? x.analyser_fat : x.fat_value);
         const trend = [...trendMap.values()].map(g => ({
             period: g.period,
             samples: g.samples.length,
-            avg_fat: avg(g.samples.map(x => n(x.gerber_fat) !== null ? x.gerber_fat : x.analyser_fat)),
+            avg_fat: avg(g.samples.map(fatOf)),
             avg_snf: avg(g.samples.map(x => n(x.analyser_snf) !== null ? x.analyser_snf : x.est_snf))
         }));
 
@@ -1536,7 +1758,7 @@ function getSupplierQuality(db, opts = {}) {
         suppliers.push({
             party_id: entry.party_id, name: entry.name, party_code: entry.party_code,
             samples_tested: list.length,
-            avg_fat: avg(list.map(x => n(x.gerber_fat) !== null ? x.gerber_fat : x.analyser_fat)),
+            avg_fat: avg(list.map(fatOf)),
             avg_snf: avg(list.map(x => n(x.analyser_snf) !== null ? x.analyser_snf : x.est_snf)),
             avg_total_solids: avg(list.map(x => x.total_solids)),
             avg_corrected_lr: avg(list.map(x => x.corrected_lr)),
@@ -1691,7 +1913,13 @@ function deleteEquipment(db, id, actorId = null) {
 
 const REPORT_TITLES = {
     daily_quality: 'Daily Milk Quality Report',
+    daily_fat_snf: 'Daily Fat and SNF Report',
     supplier_quality: 'Supplier-wise Quality Report',
+    cow_vs_buffalo: 'Cow vs Buffalo Comparison',
+    shift_comparison: 'Morning vs Evening Comparison',
+    low_snf: 'Low-SNF Alert Report',
+    abnormal: 'Abnormal Test Report',
+    date_range: 'Date-range Laboratory Register',
     gerber: 'Gerber Fat Testing Report',
     comparison: 'Milk Analyser vs Gerber Comparison',
     snf: 'SNF Calculation Report',
@@ -1701,6 +1929,12 @@ const REPORT_TITLES = {
     rejected: 'Rejected Milk Report',
     equipment: 'Laboratory Equipment Maintenance Report'
 };
+
+// Expressions shared by the Fat / CLR / SNF reports so every report reads the
+// same result: measured lab SNF first, then analyser SNF, and Gerber fat first.
+const SQL_FAT = 'COALESCE(g.average_fat, a.fat, l.fat_value)';
+const SQL_SNF = 'COALESCE(l.est_snf, a.snf)';
+const SQL_SNF_SOURCE = "CASE WHEN l.snf_source = 'manual' THEN 'manual' WHEN l.est_snf IS NOT NULL THEN 'formula' WHEN a.snf IS NOT NULL THEN 'analyser' ELSE '' END";
 
 function getLabReport(db, kind, opts = {}) {
     ensureLabTables(db);
@@ -1789,27 +2023,238 @@ function getLabReport(db, kind, opts = {}) {
         case 'snf': {
             const f = sampleFilter();
             rows = db.prepare(`SELECT s.sample_no, s.collection_date, s.party_name,
-                    l.observed_lr, l.actual_temperature, l.calibration_temperature,
-                    l.temperature_difference, l.temperature_correction, l.corrected_lr,
-                    l.fat_source, l.fat_value, l.est_snf, l.total_solids, l.specific_gravity,
-                    l.formula_version, a.snf AS measured_snf
+                    l.observed_lr, l.clr_mode, l.manual_clr, l.actual_temperature,
+                    l.calibration_temperature, l.temperature_difference, l.temperature_correction,
+                    l.corrected_lr, l.fat_source, l.fat_value, l.est_snf, l.snf_source,
+                    l.manual_snf, l.manual_reason, l.total_solids, l.specific_gravity,
+                    l.formula_version, l.flag_status, l.flags, l.technician,
+                    l.approved_by, l.approved_at, a.snf AS measured_snf
                 FROM lab_samples s JOIN lab_lactometer_tests l ON l.sample_id = s.id
                 LEFT JOIN lab_analyser_tests a ON a.sample_id = s.id ${f.sql}
-                ORDER BY s.collection_date DESC, s.id DESC`).all(...f.params);
+                ORDER BY s.collection_date DESC, s.id DESC`).all(...f.params)
+                .map(r => {
+                    let flags = [];
+                    try { flags = JSON.parse(r.flags || '[]'); } catch (e) { flags = []; }
+                    return Object.assign({}, r, { flags_text: flags.join(' | ') });
+                });
             columns = [
                 { key: 'sample_no', label: 'Sample ID' }, { key: 'collection_date', label: 'Date' },
-                { key: 'party_name', label: 'Supplier' }, { key: 'observed_lr', label: 'Observed LR' },
+                { key: 'party_name', label: 'Supplier' }, { key: 'clr_mode', label: 'CLR Mode' },
+                { key: 'observed_lr', label: 'Observed LR' }, { key: 'manual_clr', label: 'Manual CLR' },
                 { key: 'actual_temperature', label: 'Actual °C' },
                 { key: 'calibration_temperature', label: 'Calibration °C' },
                 { key: 'temperature_difference', label: 'Temp Diff' },
                 { key: 'temperature_correction', label: 'Correction' },
                 { key: 'corrected_lr', label: 'Corrected LR' },
                 { key: 'fat_source', label: 'Fat Source' }, { key: 'fat_value', label: 'Fat %' },
-                { key: 'est_snf', label: 'Estimated SNF %' }, { key: 'total_solids', label: 'Total Solids %' },
+                { key: 'snf_source', label: 'SNF Source' },
+                { key: 'est_snf', label: 'SNF %' }, { key: 'manual_snf', label: 'Manual SNF %' },
+                { key: 'total_solids', label: 'Total Solids %' },
                 { key: 'specific_gravity', label: 'Specific Gravity' },
-                { key: 'formula_version', label: 'Formula' }, { key: 'measured_snf', label: 'Measured SNF %' }
+                { key: 'formula_version', label: 'Formula' }, { key: 'flag_status', label: 'Flag' },
+                { key: 'flags_text', label: 'Flags' }, { key: 'technician', label: 'Performed By' },
+                { key: 'approved_by', label: 'Approved By' }, { key: 'measured_snf', label: 'Analyser SNF %' }
             ];
             summary = { samples: rows.length, avg_snf: avg(rows.map(r => r.est_snf)) };
+            break;
+        }
+        case 'daily_fat_snf': {
+            const f = sampleFilter();
+            rows = db.prepare(`SELECT s.collection_date,
+                    COUNT(*) AS samples,
+                    AVG(${SQL_FAT}) AS avg_fat,
+                    MIN(${SQL_FAT}) AS min_fat,
+                    MAX(${SQL_FAT}) AS max_fat,
+                    AVG(l.observed_lr) AS avg_observed_lr,
+                    AVG(l.corrected_lr) AS avg_corrected_lr,
+                    AVG(${SQL_SNF}) AS avg_snf,
+                    MIN(${SQL_SNF}) AS min_snf,
+                    SUM(CASE WHEN ${SQL_SNF} IS NOT NULL AND ${SQL_SNF} < ? THEN 1 ELSE 0 END) AS low_snf_count,
+                    SUM(CASE WHEN l.flag_status = 'unusual' THEN 1 ELSE 0 END) AS unusual_count
+                FROM lab_samples s
+                LEFT JOIN lab_analyser_tests a ON a.sample_id = s.id
+                LEFT JOIN lab_lactometer_tests l ON l.sample_id = s.id
+                LEFT JOIN lab_gerber_tests g ON g.sample_id = s.id ${f.sql}
+                GROUP BY s.collection_date ORDER BY s.collection_date DESC`)
+                .all(lowSnfThreshold(settings), ...f.params)
+                .map(r => Object.assign({}, r, {
+                    avg_fat: r.avg_fat === null ? null : round(r.avg_fat, 2),
+                    min_fat: r.min_fat === null ? null : round(r.min_fat, 2),
+                    max_fat: r.max_fat === null ? null : round(r.max_fat, 2),
+                    avg_observed_lr: r.avg_observed_lr === null ? null : round(r.avg_observed_lr, 2),
+                    avg_corrected_lr: r.avg_corrected_lr === null ? null : round(r.avg_corrected_lr, 2),
+                    avg_snf: r.avg_snf === null ? null : round(r.avg_snf, 2),
+                    min_snf: r.min_snf === null ? null : round(r.min_snf, 2)
+                }));
+            columns = [
+                { key: 'collection_date', label: 'Date' }, { key: 'samples', label: 'Samples' },
+                { key: 'avg_fat', label: 'Avg Fat %' }, { key: 'min_fat', label: 'Min Fat %' },
+                { key: 'max_fat', label: 'Max Fat %' },
+                { key: 'avg_observed_lr', label: 'Avg Observed CLR' },
+                { key: 'avg_corrected_lr', label: 'Avg Corrected CLR' },
+                { key: 'avg_snf', label: 'Avg SNF %' }, { key: 'min_snf', label: 'Min SNF %' },
+                { key: 'low_snf_count', label: 'Low SNF' }, { key: 'unusual_count', label: 'Unusual' }
+            ];
+            summary = {
+                days: rows.length, samples: rows.reduce((sum, r) => sum + (Number(r.samples) || 0), 0),
+                avg_fat: avg(rows.map(r => r.avg_fat)), avg_snf: avg(rows.map(r => r.avg_snf)),
+                low_snf_alert_below: lowSnfThreshold(settings)
+            };
+            break;
+        }
+        case 'cow_vs_buffalo': {
+            const f = sampleFilter();
+            rows = db.prepare(`SELECT s.sample_type AS milk_type,
+                    COUNT(*) AS samples,
+                    AVG(${SQL_FAT}) AS avg_fat, AVG(l.corrected_lr) AS avg_corrected_lr,
+                    AVG(${SQL_SNF}) AS avg_snf, MIN(${SQL_SNF}) AS min_snf,
+                    MAX(${SQL_SNF}) AS max_snf,
+                    SUM(CASE WHEN ${SQL_SNF} IS NOT NULL AND ${SQL_SNF} < ? THEN 1 ELSE 0 END) AS low_snf_count
+                FROM lab_samples s
+                LEFT JOIN lab_analyser_tests a ON a.sample_id = s.id
+                LEFT JOIN lab_lactometer_tests l ON l.sample_id = s.id
+                LEFT JOIN lab_gerber_tests g ON g.sample_id = s.id ${f.sql}
+                GROUP BY s.sample_type ORDER BY s.sample_type`)
+                .all(lowSnfThreshold(settings), ...f.params)
+                .map(r => Object.assign({}, r, {
+                    avg_fat: r.avg_fat === null ? null : round(r.avg_fat, 2),
+                    avg_corrected_lr: r.avg_corrected_lr === null ? null : round(r.avg_corrected_lr, 2),
+                    avg_snf: r.avg_snf === null ? null : round(r.avg_snf, 2),
+                    min_snf: r.min_snf === null ? null : round(r.min_snf, 2),
+                    max_snf: r.max_snf === null ? null : round(r.max_snf, 2)
+                }));
+            columns = [
+                { key: 'milk_type', label: 'Milk Type' }, { key: 'samples', label: 'Samples' },
+                { key: 'avg_fat', label: 'Avg Fat %' }, { key: 'avg_corrected_lr', label: 'Avg Corrected CLR' },
+                { key: 'avg_snf', label: 'Avg SNF %' }, { key: 'min_snf', label: 'Min SNF %' },
+                { key: 'max_snf', label: 'Max SNF %' }, { key: 'low_snf_count', label: 'Low SNF' }
+            ];
+            summary = { groups: rows.length };
+            break;
+        }
+        case 'shift_comparison': {
+            const f = sampleFilter();
+            rows = db.prepare(`SELECT COALESCE(NULLIF(s.shift, ''), 'unspecified') AS shift,
+                    COUNT(*) AS samples,
+                    AVG(${SQL_FAT}) AS avg_fat, AVG(l.corrected_lr) AS avg_corrected_lr,
+                    AVG(${SQL_SNF}) AS avg_snf, MIN(${SQL_SNF}) AS min_snf,
+                    SUM(CASE WHEN ${SQL_SNF} IS NOT NULL AND ${SQL_SNF} < ? THEN 1 ELSE 0 END) AS low_snf_count
+                FROM lab_samples s
+                LEFT JOIN lab_analyser_tests a ON a.sample_id = s.id
+                LEFT JOIN lab_lactometer_tests l ON l.sample_id = s.id
+                LEFT JOIN lab_gerber_tests g ON g.sample_id = s.id ${f.sql}
+                GROUP BY COALESCE(NULLIF(s.shift, ''), 'unspecified')
+                ORDER BY shift`)
+                .all(lowSnfThreshold(settings), ...f.params)
+                .map(r => Object.assign({}, r, {
+                    avg_fat: r.avg_fat === null ? null : round(r.avg_fat, 2),
+                    avg_corrected_lr: r.avg_corrected_lr === null ? null : round(r.avg_corrected_lr, 2),
+                    avg_snf: r.avg_snf === null ? null : round(r.avg_snf, 2),
+                    min_snf: r.min_snf === null ? null : round(r.min_snf, 2)
+                }));
+            columns = [
+                { key: 'shift', label: 'Shift' }, { key: 'samples', label: 'Samples' },
+                { key: 'avg_fat', label: 'Avg Fat %' }, { key: 'avg_corrected_lr', label: 'Avg Corrected CLR' },
+                { key: 'avg_snf', label: 'Avg SNF %' }, { key: 'min_snf', label: 'Min SNF %' },
+                { key: 'low_snf_count', label: 'Low SNF' }
+            ];
+            summary = { shifts: rows.length };
+            break;
+        }
+        case 'low_snf': {
+            const f = sampleFilter();
+            const threshold = lowSnfThreshold(settings);
+            rows = db.prepare(`SELECT s.sample_no, s.collection_date, s.collection_time, s.shift,
+                    s.party_name, s.party_code, s.sample_type,
+                    ${SQL_FAT} AS fat, l.corrected_lr, ${SQL_SNF} AS snf, ${SQL_SNF_SOURCE} AS snf_source,
+                    l.flag_status, l.flags, s.quality_status
+                FROM lab_samples s
+                LEFT JOIN lab_analyser_tests a ON a.sample_id = s.id
+                LEFT JOIN lab_lactometer_tests l ON l.sample_id = s.id
+                LEFT JOIN lab_gerber_tests g ON g.sample_id = s.id ${f.sql}
+                  AND ${SQL_SNF} IS NOT NULL AND ${SQL_SNF} < ?
+                ORDER BY ${SQL_SNF} ASC, s.collection_date DESC`)
+                .all(...f.params, threshold)
+                .map(r => {
+                    let flags = [];
+                    try { flags = JSON.parse(r.flags || '[]'); } catch (e) { flags = []; }
+                    return Object.assign({}, r, { threshold, flags_text: flags.join(' | ') });
+                });
+            columns = [
+                { key: 'sample_no', label: 'Sample ID' }, { key: 'collection_date', label: 'Date' },
+                { key: 'shift', label: 'Shift' }, { key: 'party_name', label: 'Supplier' },
+                { key: 'milk_type', label: 'Milk Type' }, { key: 'fat', label: 'Fat %' },
+                { key: 'corrected_lr', label: 'Corrected CLR' }, { key: 'snf', label: 'SNF %' },
+                { key: 'snf_source', label: 'SNF Source' }, { key: 'threshold', label: 'Alert Below %' },
+                { key: 'quality_status', label: 'Quality' }, { key: 'flags_text', label: 'Flags' }
+            ];
+            summary = { samples: rows.length, alert_below: threshold };
+            break;
+        }
+        case 'abnormal': {
+            const f = sampleFilter();
+            rows = db.prepare(`SELECT s.sample_no, s.collection_date, s.party_name, s.sample_type,
+                    ${SQL_FAT} AS fat, l.corrected_lr, ${SQL_SNF} AS snf, l.flag_status, l.flags,
+                    asm.final_status, asm.reasons
+                FROM lab_samples s
+                LEFT JOIN lab_analyser_tests a ON a.sample_id = s.id
+                LEFT JOIN lab_lactometer_tests l ON l.sample_id = s.id
+                LEFT JOIN lab_gerber_tests g ON g.sample_id = s.id
+                LEFT JOIN lab_assessments asm ON asm.sample_id = s.id ${f.sql}
+                  AND (l.flag_status = 'unusual' OR asm.final_status IN ('accepted_with_warning','hold','rejected'))
+                ORDER BY s.collection_date DESC, s.id DESC`)
+                .all(...f.params)
+                .map(r => {
+                    let flags = [], reasons = [];
+                    try { flags = JSON.parse(r.flags || '[]'); } catch (e) { flags = []; }
+                    try { reasons = JSON.parse(r.reasons || '[]'); } catch (e) { reasons = []; }
+                    const messages = flags.slice();
+                    for (const x of reasons) {
+                        if (x && (x.level === 'warning' || x.level === 'hold' || x.level === 'reject')) messages.push(x.message);
+                    }
+                    return Object.assign({}, r, { findings: messages.join(' | ') });
+                });
+            columns = [
+                { key: 'sample_no', label: 'Sample ID' }, { key: 'collection_date', label: 'Date' },
+                { key: 'party_name', label: 'Supplier' }, { key: 'sample_type', label: 'Milk Type' },
+                { key: 'fat', label: 'Fat %' }, { key: 'corrected_lr', label: 'Corrected CLR' },
+                { key: 'snf', label: 'SNF %' }, { key: 'flag_status', label: 'Lab Flag' },
+                { key: 'final_status', label: 'Quality' }, { key: 'findings', label: 'Findings' }
+            ];
+            summary = { samples: rows.length };
+            break;
+        }
+        case 'date_range': {
+            const f = sampleFilter();
+            rows = db.prepare(`SELECT s.sample_no, s.collection_date, s.collection_time, s.shift,
+                    s.party_name, s.party_code, s.sample_type,
+                    ${SQL_FAT} AS fat, l.clr_mode, l.observed_lr, l.manual_clr, l.actual_temperature,
+                    l.calibration_temperature, l.temperature_correction, l.corrected_lr,
+                    ${SQL_SNF} AS snf, ${SQL_SNF_SOURCE} AS snf_source, l.manual_snf, l.manual_reason,
+                    l.formula_version, l.flag_status, l.flags, l.technician, l.approved_by, l.approved_at
+                FROM lab_samples s
+                LEFT JOIN lab_analyser_tests a ON a.sample_id = s.id
+                LEFT JOIN lab_lactometer_tests l ON l.sample_id = s.id
+                LEFT JOIN lab_gerber_tests g ON g.sample_id = s.id ${f.sql}
+                ORDER BY s.collection_date DESC, s.id DESC`)
+                .all(...f.params)
+                .map(r => {
+                    let flags = [];
+                    try { flags = JSON.parse(r.flags || '[]'); } catch (e) { flags = []; }
+                    return Object.assign({}, r, { flags_text: flags.join(' | ') });
+                });
+            columns = [
+                { key: 'sample_no', label: 'Sample ID' }, { key: 'collection_date', label: 'Date' },
+                { key: 'shift', label: 'Shift' }, { key: 'party_name', label: 'Supplier' },
+                { key: 'sample_type', label: 'Milk Type' }, { key: 'fat', label: 'Fat %' },
+                { key: 'clr_mode', label: 'CLR Mode' }, { key: 'observed_lr', label: 'Observed LR' },
+                { key: 'actual_temperature', label: 'Temp °C' }, { key: 'corrected_lr', label: 'Corrected CLR' },
+                { key: 'snf', label: 'SNF %' }, { key: 'snf_source', label: 'SNF Source' },
+                { key: 'formula_version', label: 'Formula' }, { key: 'flag_status', label: 'Flag' },
+                { key: 'flags_text', label: 'Flags' }, { key: 'technician', label: 'Performed By' },
+                { key: 'approved_by', label: 'Approved By' }
+            ];
+            summary = { samples: rows.length, avg_fat: avg(rows.map(r => r.fat)), avg_snf: avg(rows.map(r => r.snf)) };
             break;
         }
         case 'trend': {
@@ -1973,10 +2418,11 @@ module.exports = {
     // pure calculations
     computeLactometer, computeSnf, computeRcf, gerberDuplicate,
     compareAnalyserGerber, assessQuality,
+    formulaText, flagLactometerResult, previewLabSnf, lowSnfThreshold,
     // samples & tests
     listSamples, getSample, saveSample, deleteSample, listCollectionsForLab,
     saveAnalyserTest, saveLactometerTest, saveGerberTest, saveFreshnessTest,
-    saveAdulterationTest, savePhysicalInspection, saveMicroTest,
+    saveAdulterationTest, savePhysicalInspection, saveMicroTest, approveLabResult,
     recomputeAssessment, reviewAssessment,
     // supplier quality / procurement / dashboard
     getSupplierQuality, getQualityProcurement, getLabDashboard,

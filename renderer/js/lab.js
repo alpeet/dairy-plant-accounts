@@ -251,6 +251,12 @@ async function labToggleSampleForm() {
                 <select id="labNewType" class="form-control" data-lab-field="sample_type">
                     <option value="cow">Cow</option><option value="buffalo">Buffalo</option><option value="mixed">Mixed</option>
                 </select></div>
+            <div><label>Shift</label>
+                <select id="labNewShift" class="form-control" data-lab-field="shift">
+                    <option value="">Unspecified</option>
+                    <option value="morning">Morning</option>
+                    <option value="evening">Evening</option>
+                </select></div>
             <div><label>Quantity (litres)</label><input id="labNewQty" class="form-control" type="number" step="0.01" data-lab-field="quantity_liters"></div>
             <div><label>Sample temperature (°C)</label><input id="labNewTemp" class="form-control" type="number" step="0.1" data-lab-field="sample_temperature"></div>
             <div><label>Testing date (BS)</label><input id="labNewTestDate" class="form-control" data-lab-field="testing_date"></div>
@@ -505,14 +511,41 @@ function labLactometerForm(state) {
     const method = t.correction_method || l.correction_method || 'linear';
     const factor = t.correction_factor !== null && t.correction_factor !== undefined ? t.correction_factor : (l.correction_factor !== undefined ? l.correction_factor : 0.2);
     const source = t.fat_source || 'manual';
+    const clrMode = t.clr_mode || l.clr_mode || 'auto';
+    const snfSource = t.snf_source || 'calculated';
+    const decimals = snf.display_decimals !== undefined && snf.display_decimals !== null ? snf.display_decimals : 2;
     const tableText = (l.correction_table || []).map(p => `${p.temp}:${p.correction}`).join('\n');
+    const storedFlags = (() => { try { return JSON.parse(t.flags || '[]'); } catch (e) { return []; } })();
     return `
-        <h3 style="margin-top:0">Lactometer &amp; estimated SNF</h3>
+        <h3 style="margin-top:0">Fat, CLR &amp; SNF calculator</h3>
+        <div style="font-size:12px;color:var(--text-light);margin-bottom:8px">
+            Formula: <strong>${labEsc(snf.formula_version || 'richmond-v1')}</strong> —
+            SNF = (CLR / ${labEsc(snf.lr_divisor !== undefined ? snf.lr_divisor : 4)}) + (${labEsc(snf.fat_coefficient !== undefined ? snf.fat_coefficient : 0.21)} × Fat) + ${labEsc(snf.constant !== undefined ? snf.constant : 0.36)}
+            · display rounding ${labEsc(decimals)} decimal place(s)
+        </div>
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px">
-            ${labInput('Observed lactometer reading (LR)', 'observed_lr', t.observed_lr, { type: 'number', step: '0.01' })}
-            ${labInput('Actual milk temperature °C', 'actual_temperature', t.actual_temperature, { type: 'number', step: '0.1' })}
-            ${labInput('Lactometer calibration °C', 'calibration_temperature', cal, { type: 'number', step: '0.1' })}
             <div>
+                <label>CLR mode</label>
+                <select class="form-control" data-lab-field="clr_mode" id="labClrMode" onchange="labClrModeChanged()">
+                    <option value="auto" ${clrMode === 'auto' ? 'selected' : ''}>Automatic — correct observed LR for temperature</option>
+                    <option value="manual" ${clrMode === 'manual' ? 'selected' : ''}>Manual — CLR already corrected</option>
+                </select>
+            </div>
+            <div id="labObservedLrBox">
+                <label>Observed lactometer reading (OLR)</label>
+                <input class="form-control" type="number" step="0.01" data-lab-field="observed_lr" value="${t.observed_lr === null || t.observed_lr === undefined ? '' : labEsc(t.observed_lr)}">
+            </div>
+            <div id="labAutoTempBox">
+                <label>Milk temperature °C</label>
+                <input class="form-control" type="number" step="0.1" data-lab-field="actual_temperature" value="${t.actual_temperature === null || t.actual_temperature === undefined ? '' : labEsc(t.actual_temperature)}">
+            </div>
+            <div id="labManualClrBox" style="display:${clrMode === 'manual' ? 'block' : 'none'}">
+                <label>Corrected lactometer reading (CLR)</label>
+                <input class="form-control" type="number" step="0.01" data-lab-field="corrected_clr" value="${t.manual_clr === null || t.manual_clr === undefined ? (t.corrected_lr !== null && t.corrected_lr !== undefined ? labEsc(t.corrected_lr) : '') : labEsc(t.manual_clr)}">
+                <div style="font-size:11px;color:var(--text-light)">Enter an already temperature-corrected CLR. No second correction is applied.</div>
+            </div>
+            ${labInput('Lactometer calibration °C', 'calibration_temperature', cal, { type: 'number', step: '0.1' })}
+            <div id="labMethodBox" style="display:${clrMode === 'auto' ? 'block' : 'none'}">
                 <label>Correction method</label>
                 <select class="form-control" data-lab-field="correction_method" id="labCorrectionMethod" onchange="labLactoMethodChanged()">
                     <option value="linear" ${method === 'linear' ? 'selected' : ''}>Linear correction factor</option>
@@ -520,27 +553,64 @@ function labLactometerForm(state) {
                 </select>
             </div>
             ${labInput('Correction factor', 'correction_factor', factor, { type: 'number', step: '0.0001' })}
-            <div id="labCorrectionTableBox" style="display:${method === 'table' ? 'block' : 'none'}">
+            <div id="labCorrectionTableBox" style="display:${clrMode === 'auto' && method === 'table' ? 'block' : 'none'}">
                 <label>Correction table (one “temperature:correction” per line)</label>
                 <textarea class="form-control" rows="4" id="labCorrectionTable" placeholder="20:-1.4&#10;27:0&#10;35:1.6">${labEsc(tableText)}</textarea>
             </div>
             <div>
-                <label>Fat source for SNF</label>
+                <label>Fat source</label>
                 <select class="form-control" data-lab-field="fat_source" id="labFatSource" onchange="labLactoSourceChanged()">
                     <option value="manual" ${source === 'manual' ? 'selected' : ''}>Manually entered fat</option>
                     <option value="analyser" ${source === 'analyser' ? 'selected' : ''}>Milk analyser fat</option>
                     <option value="gerber" ${source === 'gerber' ? 'selected' : ''}>Gerber measured fat</option>
                 </select>
             </div>
-            ${labInput('Manual fat % (used when fat source = manual)', 'fat_value', t.fat_value, { type: 'number', step: '0.01' })}
-            ${labInput('Technician', 'technician', t.technician)}
+            ${labInput('Fat % (used when fat source = manual)', 'fat_value', t.fat_value, { type: 'number', step: '0.01' })}
+            <div>
+                <label>SNF result source</label>
+                <select class="form-control" data-lab-field="snf_source" id="labSnfSource" onchange="labSnfSourceChanged()">
+                    <option value="calculated" ${snfSource === 'calculated' ? 'selected' : ''}>Calculated from formula</option>
+                    <option value="manual" ${snfSource === 'manual' ? 'selected' : ''}>Manually entered SNF</option>
+                </select>
+            </div>
+            <div id="labManualSnfBox" style="display:${snfSource === 'manual' ? 'block' : 'none'}">
+                <label>Manual SNF %</label>
+                <input class="form-control" type="number" step="0.01" data-lab-field="manual_snf" value="${t.manual_snf === null || t.manual_snf === undefined ? '' : labEsc(t.manual_snf)}">
+            </div>
+            <div id="labManualReasonBox" style="display:${snfSource === 'manual' ? 'block' : 'none'}">
+                <label>Reason for manual SNF *</label>
+                <input class="form-control" data-lab-field="manual_reason" value="${labEsc(t.manual_reason || '')}" placeholder="e.g., analyser reading verified">
+            </div>
+            ${labInput('Operator / Technician', 'technician', t.technician)}
         </div>
         <div style="margin-top:10px;display:flex;gap:6px;flex-wrap:wrap">
             <button class="btn btn-primary" onclick="labSave('lactometer')">Calculate &amp; save</button>
             <button class="btn btn-secondary" onclick="labPreviewLactometer()">Calculate only (no save)</button>
         </div>
         <div id="labLactoResult" style="margin-top:10px"></div>
-        ${state.lactometer ? labLactoStoredHtml(state.lactometer, snf) : ''}`;
+        ${state.lactometer ? labLactoStoredHtml(state.lactometer, snf, storedFlags) : ''}`;
+}
+
+function labClrModeChanged() {
+    const mode = document.getElementById('labClrMode').value;
+    const manualBox = document.getElementById('labManualClrBox');
+    const autoTempBox = document.getElementById('labAutoTempBox');
+    const methodBox = document.getElementById('labMethodBox');
+    const tableBox = document.getElementById('labCorrectionTableBox');
+    const observedBox = document.getElementById('labObservedLrBox');
+    if (manualBox) manualBox.style.display = mode === 'manual' ? 'block' : 'none';
+    if (autoTempBox) autoTempBox.style.display = mode === 'auto' ? 'block' : 'none';
+    if (methodBox) methodBox.style.display = mode === 'auto' ? 'block' : 'none';
+    if (observedBox) observedBox.style.display = mode === 'auto' ? 'block' : 'none';
+    if (tableBox) tableBox.style.display = mode === 'auto' && (document.getElementById('labCorrectionMethod') || {}).value === 'table' ? 'block' : 'none';
+}
+
+function labSnfSourceChanged() {
+    const manual = document.getElementById('labSnfSource').value === 'manual';
+    for (const id of ['labManualSnfBox', 'labManualReasonBox']) {
+        const el = document.getElementById(id);
+        if (el) el.style.display = manual ? 'block' : 'none';
+    }
 }
 
 function labLactoMethodChanged() {
@@ -580,49 +650,82 @@ function labComputeLactometerPreview(v, settings) {
     const num = (x) => (x === null || x === undefined || x === '' || !Number.isFinite(Number(x))) ? null : Number(x);
     const s = (settings && settings.lactometer) || {};
     const snfS = (settings && settings.snf) || {};
+    const val = (settings && settings.validation) || {};
+    const alerts = (settings && settings.alerts) || {};
+    const mode = v.clr_mode === 'manual' ? 'manual' : 'auto';
     const observed = num(v.observed_lr), temp = num(v.actual_temperature);
     const cal = num(v.calibration_temperature) !== null ? num(v.calibration_temperature) : num(s.calibration_temperature);
     const method = v.correction_method || s.correction_method || 'linear';
     const factor = num(v.correction_factor) !== null ? num(v.correction_factor) : num(s.correction_factor);
     const min = num(s.valid_temp_min) !== null ? num(s.valid_temp_min) : 5;
     const max = num(s.valid_temp_max) !== null ? num(s.valid_temp_max) : 40;
-    const out = { observed_lr: observed, actual_temperature: temp, calibration_temperature: cal, correction_method: method, correction_factor: factor };
-    if (observed === null) return { error: 'Observed lactometer reading is required.' };
-    if (temp === null) return { error: 'Actual milk temperature is required — no correction can be calculated without it.' };
-    if (cal === null) return { error: 'Lactometer calibration temperature is required.' };
-    const diff = temp - cal;
-    if (temp < min || temp > max) return { error: `Actual temperature ${temp}°C is outside the validated correction range (${min}–${max}°C).` };
-    let correction = null;
-    if (method === 'table') {
-        const points = (v.correction_table || []).slice().sort((a, b) => a.temp - b.temp);
-        if (points.length < 2) return { error: 'A correction table with at least two temperature points is required.' };
-        if (temp < points[0].temp || temp > points[points.length - 1].temp) return { error: 'Actual temperature is outside the configured correction table.' };
-        const exact = points.find(p => p.temp === temp);
-        if (exact) correction = exact.correction;
-        else for (let i = 0; i < points.length - 1; i++) {
-            const a = points[i], b = points[i + 1];
-            if (temp > a.temp && temp < b.temp) {
-                correction = a.correction + (temp - a.temp) / (b.temp - a.temp) * (b.correction - a.correction);
-                break;
-            }
-        }
+    const decimalsRaw = num(snfS.display_decimals);
+    const decimals = decimalsRaw === null ? 2 : Math.max(0, Math.min(4, Math.round(decimalsRaw)));
+    const out = { clr_mode: mode, observed_lr: observed, actual_temperature: temp, calibration_temperature: cal, correction_method: method, correction_factor: factor, display_decimals: decimals };
+    let corrected = null;
+    if (mode === 'manual') {
+        const manual = num(v.corrected_clr !== undefined && v.corrected_clr !== '' ? v.corrected_clr : v.manual_clr);
+        if (manual === null) return { error: 'Corrected lactometer reading (CLR) is required in manual CLR mode.' };
+        if (manual <= 0) return { error: 'Corrected lactometer reading must be greater than zero.' };
+        if (temp !== null && temp < 0) return { error: 'Milk temperature cannot be negative.' };
+        out.manual_clr = manual;
+        out.correction_method = 'manual';
+        out.correction_factor = null;
+        out.temperature_correction = null;
+        corrected = manual;
     } else {
-        if (factor === null) return { error: 'A correction factor is required for the linear method.' };
-        correction = diff * factor;
+        if (observed === null) return { error: 'Observed lactometer reading is required.' };
+        if (observed <= 0) return { error: 'Observed lactometer reading must be greater than zero.' };
+        if (temp === null) return { error: 'Actual milk temperature is required — no correction can be calculated without it.' };
+        if (temp < 0) return { error: 'Milk temperature cannot be negative.' };
+        if (cal === null) return { error: 'Lactometer calibration temperature is required.' };
+        const diff = temp - cal;
+        if (temp < min || temp > max) return { error: `Actual temperature ${temp}°C is outside the validated correction range (${min}–${max}°C).` };
+        let correction = null;
+        if (method === 'table') {
+            const points = (v.correction_table || []).slice().sort((a, b) => a.temp - b.temp);
+            if (points.length < 2) return { error: 'A correction table with at least two temperature points is required.' };
+            if (temp < points[0].temp || temp > points[points.length - 1].temp) return { error: 'Actual temperature is outside the configured correction table.' };
+            const exact = points.find(p => p.temp === temp);
+            if (exact) correction = exact.correction;
+            else for (let i = 0; i < points.length - 1; i++) {
+                const a = points[i], b = points[i + 1];
+                if (temp > a.temp && temp < b.temp) {
+                    correction = a.correction + (temp - a.temp) / (b.temp - a.temp) * (b.correction - a.correction);
+                    break;
+                }
+            }
+        } else {
+            if (factor === null) return { error: 'A correction factor is required for the linear method.' };
+            correction = diff * factor;
+        }
+        out.temperature_difference = diff;
+        out.temperature_correction = correction;
+        corrected = observed + correction;
     }
-    const corrected = observed + correction;
-    const fat = num(v.fat_value);
-    out.temperature_difference = diff;
-    out.temperature_correction = correction;
+    const fat = num(v.fat_value !== undefined && v.fat_value !== '' ? v.fat_value : v.fat);
     out.corrected_lr = corrected;
     out.fat_value = fat;
     if (fat === null) { out.snf_error = 'A fat value is required to estimate SNF.'; return out; }
+    if (fat < 0) return { error: 'Fat % cannot be negative.' };
     const snfRaw = corrected / (num(snfS.lr_divisor) || 4) + (num(snfS.fat_coefficient) !== null ? num(snfS.fat_coefficient) : 0.21) * fat
         + (num(snfS.constant) !== null ? num(snfS.constant) : 0.36);
+    const p = Math.pow(10, decimals);
     out.est_snf = snfRaw;
+    out.est_snf_display = Math.round((snfRaw + Number.EPSILON) * p) / p;
     out.total_solids = fat + snfRaw;
     out.specific_gravity = 1 + corrected / 1000;
     out.formula_version = snfS.formula_version || 'richmond-v1';
+    const flags = [];
+    if (num(val.fat_min) !== null && fat < num(val.fat_min)) flags.push(`Fat ${fat}% is below the usual range.`);
+    if (num(val.fat_max) !== null && fat > num(val.fat_max)) flags.push(`Fat ${fat}% is above the usual range.`);
+    if (num(val.clr_min) !== null && corrected < num(val.clr_min)) flags.push(`Corrected CLR ${corrected} is below the usual range.`);
+    if (num(val.clr_max) !== null && corrected > num(val.clr_max)) flags.push(`Corrected CLR ${corrected} is above the usual range.`);
+    if (num(val.snf_min) !== null && out.est_snf_display < num(val.snf_min)) flags.push(`SNF ${out.est_snf_display}% is below the usual range.`);
+    if (num(val.snf_max) !== null && out.est_snf_display > num(val.snf_max)) flags.push(`SNF ${out.est_snf_display}% is above the usual range.`);
+    if (num(alerts.low_snf) !== null && out.est_snf_display < num(alerts.low_snf)) flags.push(`Low SNF: below the alert level ${alerts.low_snf}%.`);
+    out.flags = flags;
+    out.flag_status = flags.length ? 'unusual' : 'normal';
     return out;
 }
 
@@ -630,41 +733,73 @@ function labLactoResultHtml(out) {
     return `
         <div class="card" style="padding:10px;background:#f8fafc">
             <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:6px;font-size:13px">
+                <div>CLR mode: <strong>${labEsc(out.clr_mode || 'auto')}</strong></div>
                 <div>Observed LR: <strong>${labNum(out.observed_lr, 2)}</strong></div>
                 <div>Actual temperature: <strong>${labNum(out.actual_temperature, 1)} °C</strong></div>
                 <div>Calibration temperature: <strong>${labNum(out.calibration_temperature, 1)} °C</strong></div>
-                <div>Temperature difference: <strong>${labNum(out.temperature_difference, 2)}</strong></div>
-                <div>Temperature correction: <strong>${labNum(out.temperature_correction, 2)}</strong></div>
+                ${out.temperature_difference !== undefined ? `<div>Temperature difference: <strong>${labNum(out.temperature_difference, 2)}</strong></div>` : ''}
+                ${out.temperature_correction !== null && out.temperature_correction !== undefined ? `<div>Temperature correction: <strong>${labNum(out.temperature_correction, 2)}</strong></div>` : '<div>Temperature correction: <strong>none (manual CLR)</strong></div>'}
                 <div>Corrected LR: <strong>${labNum(out.corrected_lr, 2)}</strong></div>
                 <div>Correction method: <strong>${labEsc(out.correction_method)}</strong></div>
-                ${out.correction_factor !== null && out.correction_method !== 'table' ? `<div>Correction factor: <strong>${labNum(out.correction_factor, 4)}</strong></div>` : ''}
-                ${out.est_snf !== undefined ? `<div>Estimated SNF: <strong>${labNum(out.est_snf, 2)}%</strong></div>` : ''}
+                ${out.correction_factor !== null && out.correction_factor !== undefined && out.correction_method !== 'table' ? `<div>Correction factor: <strong>${labNum(out.correction_factor, 4)}</strong></div>` : ''}
+                ${out.est_snf_display !== undefined ? `<div>SNF: <strong>${labNum(out.est_snf_display, out.display_decimals)}%</strong></div>` : ''}
+                ${out.est_snf !== undefined ? `<div>SNF (raw): <strong>${labNum(out.est_snf, 4)}%</strong></div>` : ''}
                 ${out.total_solids !== undefined ? `<div>Total solids: <strong>${labNum(out.total_solids, 2)}%</strong></div>` : ''}
                 ${out.specific_gravity !== undefined ? `<div>Specific gravity: <strong>${labNum(out.specific_gravity, 4)}</strong></div>` : ''}
             </div>
-            ${out.est_snf !== undefined ? `<div style="font-size:11px;color:var(--text-light);margin-top:6px">Estimated SNF uses Richmond's formula (version ${labEsc(out.formula_version)}) with fat ${labNum(out.fat_value, 2)}%. This is not a laboratory-measured SNF.</div>` : ''}
+            ${out.est_snf !== undefined ? `<div style="font-size:11px;color:var(--text-light);margin-top:6px">SNF uses Richmond's formula (version ${labEsc(out.formula_version)}; display rounding ${labEsc(out.display_decimals)} dp) with fat ${labNum(out.fat_value, 2)}%. Calculated at ${labEsc(new Date().toLocaleString())}.</div>` : ''}
+            ${(out.flags && out.flags.length) ? `<div style="margin-top:6px;color:#c2410c;font-size:12px">⚠️ ${out.flags.map(labEsc).join('<br>')}</div>` : ''}
             ${out.snf_error ? `<div style="color:#b91c1c;font-size:12px;margin-top:6px">${labEsc(out.snf_error)}</div>` : ''}
         </div>`;
 }
 
-function labLactoStoredHtml(t, snf) {
+function labLactoStoredHtml(t, snf, flags) {
+    const list = flags || [];
     return `
         <div style="margin-top:14px;border-top:1px solid var(--border);padding-top:10px">
             <h4 style="margin:0 0 6px">Stored calculation</h4>
             <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:6px;font-size:13px">
+                <div>CLR mode: <strong>${labEsc(t.clr_mode || 'auto')}</strong></div>
                 <div>Observed LR: <strong>${labNum(t.observed_lr, 2)}</strong></div>
-                <div>Fair source: <strong>${labEsc(t.fat_source)}</strong></div>
+                ${t.manual_clr !== null && t.manual_clr !== undefined ? `<div>Manual CLR: <strong>${labNum(t.manual_clr, 2)}</strong></div>` : ''}
+                <div>Fat source: <strong>${labEsc(t.fat_source)}</strong></div>
                 <div>Fat: <strong>${labNum(t.fat_value, 2)}%</strong></div>
                 <div>Temp difference: <strong>${labNum(t.temperature_difference, 2)}</strong></div>
-                <div>Correction: <strong>${labNum(t.temperature_correction, 2)}</strong></div>
+                <div>Correction: <strong>${t.clr_mode === 'manual' ? 'none' : labNum(t.temperature_correction, 2)}</strong></div>
                 <div>Corrected LR: <strong>${labNum(t.corrected_lr, 2)}</strong></div>
-                <div>Estimated SNF: <strong>${labNum(t.est_snf, 2)}%</strong></div>
+                <div>SNF: <strong>${labNum(t.est_snf, t.display_decimals !== undefined && t.display_decimals !== null ? t.display_decimals : 2)}%</strong></div>
+                <div>SNF source: <strong>${labEsc(t.snf_source || 'calculated')}</strong></div>
+                ${t.manual_snf !== null && t.manual_snf !== undefined ? `<div>Manual SNF: <strong>${labNum(t.manual_snf, 2)}%</strong></div>` : ''}
+                ${t.manual_reason ? `<div>Manual reason: <strong>${labEsc(t.manual_reason)}</strong></div>` : ''}
                 <div>Total solids: <strong>${labNum(t.total_solids, 2)}%</strong></div>
                 <div>Specific gravity: <strong>${labNum(t.specific_gravity, 4)}</strong></div>
                 <div>Formula: <strong>${labEsc(t.formula_version)}</strong></div>
+                <div>Calculated at: <strong>${labEsc(t.calculated_at || '—')}</strong></div>
+                <div>Performed by: <strong>${labEsc(t.technician || '—')}</strong></div>
+                <div>Approved by: <strong>${labEsc(t.approved_by || 'not approved')}</strong>${t.approved_at ? ' · ' + labEsc(t.approved_at) : ''}</div>
             </div>
-            <div style="font-size:11px;color:var(--text-light);margin-top:6px">Richmond estimated SNF — formula version ${labEsc(snf.formula_version || t.formula_version)}. Original readings are retained in the sample's calculation history.</div>
+            ${list.length ? `<div style="margin-top:6px;color:#c2410c;font-size:12px">⚠️ ${list.map(labEsc).join('<br>')}</div>` : ''}
+            <div style="margin-top:8px">
+                <button class="btn btn-secondary" onclick="labApproveResult()">Record approval</button>
+            </div>
+            <div style="font-size:11px;color:var(--text-light);margin-top:6px">Richmond SNF — formula version ${labEsc(snf.formula_version || t.formula_version)}. Original readings are kept in the sample's calculation history.</div>
         </div>`;
+}
+
+async function labApproveResult() {
+    const id = labSampleId();
+    if (!id) return;
+    const user = window._currentUser || {};
+    let approver = user.name || user.username || '';
+    if (typeof prompt === 'function') {
+        approver = prompt('Approved by:', approver) || '';
+    }
+    if (!approver.trim()) { showToast('Approver name is required', 'warning'); return; }
+    const result = await window.api.approveLabResult({ sample_id: id, approved_by: approver.trim() });
+    if (!result.success) { showToast(result.error || 'Could not record approval', 'error'); return; }
+    _labState.sample = result.data;
+    showToast('Approval recorded');
+    labRender();
 }
 
 function labGerberHtml() {
@@ -1090,7 +1225,13 @@ function labFatComparisonChart(rows) {
 
 const LAB_REPORT_OPTIONS = [
     ['daily_quality', 'Daily Milk Quality Report'],
+    ['daily_fat_snf', 'Daily Fat and SNF Report'],
     ['supplier_quality', 'Supplier-wise Quality Report'],
+    ['cow_vs_buffalo', 'Cow vs Buffalo Comparison'],
+    ['shift_comparison', 'Morning vs Evening Comparison'],
+    ['low_snf', 'Low-SNF Alert Report'],
+    ['abnormal', 'Abnormal Test Report'],
+    ['date_range', 'Date-range Laboratory Register'],
     ['gerber', 'Gerber Fat Testing Report'],
     ['comparison', 'Milk Analyser vs Gerber Comparison'],
     ['snf', 'SNF Calculation Report'],
@@ -1215,6 +1356,7 @@ function labSettingsHtml() {
     const s = _labState.settings || {};
     const l = s.lactometer || {}, snf = s.snf || {}, g = s.gerber || {},
         cmp = s.comparison || {}, fresh = s.freshness || {}, comp = s.composition || {};
+    const val = s.validation || {}, alerts = s.alerts || {};
 
     const equipment = (_labState.equipment || []).map(e => `
         <div class="card" style="padding:10px;margin-bottom:8px">
@@ -1248,6 +1390,15 @@ function labSettingsHtml() {
                 ${labInput('Richmond LR divisor', 'snf.lr_divisor', snf.lr_divisor, { type: 'number', step: '0.01' })}
                 ${labInput('Richmond fat coefficient', 'snf.fat_coefficient', snf.fat_coefficient, { type: 'number', step: '0.001' })}
                 ${labInput('Richmond constant', 'snf.constant', snf.constant, { type: 'number', step: '0.001' })}
+                ${labInput('SNF display decimals (0–4)', 'snf.display_decimals', snf.display_decimals, { type: 'number', step: '1' })}
+                ${labInput('Default CLR mode (auto / manual)', 'lactometer.clr_mode', l.clr_mode || 'auto')}
+                ${labInput('Low-SNF alert threshold %', 'alerts.low_snf', alerts.low_snf, { type: 'number', step: '0.1' })}
+                ${labInput('Usual fat minimum %', 'validation.fat_min', val.fat_min, { type: 'number', step: '0.01' })}
+                ${labInput('Usual fat maximum %', 'validation.fat_max', val.fat_max, { type: 'number', step: '0.01' })}
+                ${labInput('Usual CLR minimum', 'validation.clr_min', val.clr_min, { type: 'number', step: '0.1' })}
+                ${labInput('Usual CLR maximum', 'validation.clr_max', val.clr_max, { type: 'number', step: '0.1' })}
+                ${labInput('Usual SNF minimum %', 'validation.snf_min', val.snf_min, { type: 'number', step: '0.01' })}
+                ${labInput('Usual SNF maximum %', 'validation.snf_max', val.snf_max, { type: 'number', step: '0.01' })}
                 ${labInput('Gerber duplicate tolerance (pp)', 'gerber.duplicate_tolerance', g.duplicate_tolerance, { type: 'number', step: '0.01' })}
                 ${labInput('Gerber SOP version', 'gerber.sop_version', g.sop_version)}
                 ${labInput('Analyser/Gerber tolerance (pp)', 'comparison.tolerance', cmp.tolerance, { type: 'number', step: '0.01' })}
@@ -1367,6 +1518,9 @@ window.labReview = labReview;
 window.labPreviewLactometer = labPreviewLactometer;
 window.labLactoMethodChanged = labLactoMethodChanged;
 window.labLactoSourceChanged = labLactoSourceChanged;
+window.labClrModeChanged = labClrModeChanged;
+window.labSnfSourceChanged = labSnfSourceChanged;
+window.labApproveResult = labApproveResult;
 window.labLoadSupplier = labLoadSupplier;
 window.labLoadReport = labLoadReport;
 window.labPrintReport = labPrintReport;

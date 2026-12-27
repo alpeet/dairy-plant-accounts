@@ -1581,6 +1581,12 @@ app.post('/api/lab/analyser', requireRole('operator'), (req, res) => {
 app.post('/api/lab/lactometer', requireRole('operator'), (req, res) => {
     res.json(safeRun(() => ops.saveLabLactometerTest(db, req.body || {}, req.user?.id)));
 });
+app.post('/api/lab/preview', requireAuth, (req, res) => {
+    res.json(safeRun(() => ops.previewLabSnf(db, req.body || {})));
+});
+app.post('/api/lab/approve', requireRole('operator'), (req, res) => {
+    res.json(safeRun(() => ops.approveLabResult(db, req.body || {}, req.user?.id)));
+});
 app.post('/api/lab/gerber', requireRole('operator'), (req, res) => {
     res.json(safeRun(() => ops.saveLabGerberTest(db, req.body || {}, req.user?.id)));
 });

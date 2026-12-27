@@ -110,6 +110,8 @@ contextBridge.exposeInMainWorld('api', {
     getLabCollections: (opts) => ipcRenderer.invoke('db:lab:collections', opts),
     saveLabAnalyser: (data) => ipcRenderer.invoke('db:lab:analyser', data),
     saveLabLactometer: (data) => ipcRenderer.invoke('db:lab:lactometer', data),
+    previewLabSnf: (data) => ipcRenderer.invoke('db:lab:preview', data),
+    approveLabResult: (data) => ipcRenderer.invoke('db:lab:approve', data),
     saveLabGerber: (data) => ipcRenderer.invoke('db:lab:gerber', data),
     saveLabFreshness: (data) => ipcRenderer.invoke('db:lab:freshness', data),
     saveLabAdulteration: (data) => ipcRenderer.invoke('db:lab:adulteration', data),

@@ -330,6 +330,48 @@ async function showMilkCollectionForm(recordId = null) {
                     </div>
                 </div>
 
+                <div class="form-section-title">Fat / CLR / SNF Lab Calculator</div>
+                <div style="padding:10px 12px;border:1px solid var(--border);border-radius:6px;margin-bottom:12px">
+                    <div id="mcLabFormulaNote" style="font-size:12px;color:var(--text-light);margin-bottom:8px">Loading laboratory settings…</div>
+                    <div class="form-row-4">
+                        <div class="form-group">
+                            <label>Fat %</label>
+                            <input type="number" class="form-control" id="mcLabFat" min="0" step="0.01" value="${record ? record.fat_percent : 3.5}" oninput="calcMilkLabSnf()">
+                        </div>
+                        <div class="form-group">
+                            <label>CLR Mode</label>
+                            <select class="form-control" id="mcLabClrMode" onchange="calcMilkLabSnf()">
+                                <option value="auto">Automatic (OLR + temperature)</option>
+                                <option value="manual">Manual (CLR already corrected)</option>
+                            </select>
+                        </div>
+                        <div class="form-group" id="mcLabOlrGroup">
+                            <label>Observed LR (OLR)</label>
+                            <input type="number" class="form-control" id="mcLabOlr" min="0" step="0.01" value="${record && record.clr_percent ? record.clr_percent : ''}" oninput="calcMilkLabSnf()">
+                        </div>
+                        <div class="form-group" id="mcLabTempGroup">
+                            <label>Milk Temperature °C</label>
+                            <input type="number" class="form-control" id="mcLabTemp" step="0.1" value="" placeholder="e.g., 27" oninput="calcMilkLabSnf()">
+                        </div>
+                        <div class="form-group" id="mcLabManualClrGroup" style="display:none">
+                            <label>Corrected CLR</label>
+                            <input type="number" class="form-control" id="mcLabManualClr" min="0" step="0.01" value="" placeholder="Already corrected" oninput="calcMilkLabSnf()">
+                        </div>
+                        <div class="form-group">
+                            <label>Operator / Lab Technician</label>
+                            <input type="text" class="form-control" id="mcLabOperator" value="">
+                        </div>
+                    </div>
+                    <div id="mcLabResult" style="font-size:13px;padding:8px 10px;background:var(--bg);border-radius:4px">Enter fat and CLR to calculate SNF.</div>
+                    <div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap">
+                        <button type="button" class="btn btn-secondary" onclick="useMilkLabSnf()">Use SNF in this collection</button>
+                        <button type="button" class="btn btn-secondary" onclick="saveMilkLabResult(${recordId || 'null'})">Save lab result</button>
+                    </div>
+                    <div style="font-size:11px;color:var(--text-light);margin-top:6px">
+                        Calculated SNF never changes a historical payment. The rate updates only when you press “Use SNF in this collection”, using the active rate chart formula.
+                    </div>
+                </div>
+
                 <div class="form-section-title">Quality Checks</div>
                 <div class="form-row-2">
                     <div class="form-group">
@@ -366,6 +408,206 @@ async function showMilkCollectionForm(recordId = null) {
     await refreshEffectiveRate();
     document.getElementById('mcDate')?.addEventListener('change', refreshEffectiveRate);
     calcMilkAmount();
+    initMilkLabCalc(recordId);
+}
+
+// ============================================================
+// Fat / CLR / SNF Laboratory Calculator
+// Mirrors shared/operations/lab.js. Settings come from the server;
+// saving writes a laboratory sample linked to this collection.
+// ============================================================
+let _mcLabSettings = null;
+let _mcLabResult = null;
+
+async function initMilkLabCalc(recordId) {
+    try {
+        if (!_mcLabSettings && window.api.getLabSettings) {
+            const r = await window.api.getLabSettings();
+            if (r && r.success) _mcLabSettings = r.data;
+        }
+    } catch (e) { /* keep built-in defaults */ }
+    const S = _mcLabSettings || {};
+    const snfS = S.snf || {};
+    const note = document.getElementById('mcLabFormulaNote');
+    if (note) {
+        note.innerHTML = `Formula <strong>${escapeHtml(snfS.formula_version || 'richmond-v1')}</strong>: `
+            + `SNF = (CLR / ${snfS.lr_divisor !== undefined ? snfS.lr_divisor : 4})`
+            + ` + (${snfS.fat_coefficient !== undefined ? snfS.fat_coefficient : 0.21} × Fat)`
+            + ` + ${snfS.constant !== undefined ? snfS.constant : 0.36}`
+            + ` · Display rounding ${snfS.display_decimals !== undefined && snfS.display_decimals !== null ? snfS.display_decimals : 2} decimals`;
+    }
+    calcMilkLabSnf();
+}
+
+function mcLabReadInputs() {
+    return {
+        fat: document.getElementById('mcLabFat')?.value,
+        clr_mode: document.getElementById('mcLabClrMode')?.value || 'auto',
+        observed_lr: document.getElementById('mcLabOlr')?.value,
+        actual_temperature: document.getElementById('mcLabTemp')?.value,
+        corrected_clr: document.getElementById('mcLabManualClr')?.value
+    };
+}
+
+function mcLabCompute(v, settings) {
+    const num = (x) => (x === null || x === undefined || x === '' || !Number.isFinite(Number(x))) ? null : Number(x);
+    const S = settings || {};
+    const L = S.lactometer || {};
+    const F = S.snf || {};
+    const V = S.validation || {};
+    const A = S.alerts || {};
+    const mode = v.clr_mode === 'manual' ? 'manual' : 'auto';
+    const fat = num(v.fat);
+    const observed = num(v.observed_lr);
+    const temp = num(v.actual_temperature);
+    const decimalsRaw = num(F.display_decimals);
+    const decimals = decimalsRaw === null ? 2 : Math.max(0, Math.min(4, Math.round(decimalsRaw)));
+    const out = { clr_mode: mode, fat, observed_lr: observed, actual_temperature: temp, display_decimals: decimals };
+    let corrected = null;
+    if (mode === 'manual') {
+        corrected = num(v.corrected_clr);
+        if (corrected === null) return { error: 'Enter the corrected CLR.' };
+        if (corrected <= 0) return { error: 'Corrected CLR must be greater than zero.' };
+        out.correction_method = 'manual';
+        out.temperature_correction = null;
+    } else {
+        if (observed === null) return { error: 'Enter the observed lactometer reading.' };
+        if (observed <= 0) return { error: 'Observed lactometer reading must be greater than zero.' };
+        if (temp === null) return { error: 'Enter the milk temperature. Without it, CLR cannot be corrected.' };
+        const cal = num(L.calibration_temperature) !== null ? num(L.calibration_temperature) : 27;
+        const method = L.correction_method || 'linear';
+        const factor = num(L.correction_factor) !== null ? num(L.correction_factor) : 0.2;
+        const min = num(L.valid_temp_min) !== null ? num(L.valid_temp_min) : 5;
+        const max = num(L.valid_temp_max) !== null ? num(L.valid_temp_max) : 40;
+        if (temp < min || temp > max) return { error: `Temperature ${temp}°C is outside the validated range (${min}–${max}°C).` };
+        let correction;
+        if (method === 'table' && Array.isArray(L.correction_table) && L.correction_table.length >= 2) {
+            const pts = L.correction_table.slice().sort((a, b) => a.temp - b.temp);
+            if (temp < pts[0].temp || temp > pts[pts.length - 1].temp) return { error: 'Temperature is outside the configured correction table.' };
+            const hit = pts.find(p => Number(p.temp) === temp);
+            if (hit) correction = Number(hit.correction);
+            else for (let i = 0; i < pts.length - 1; i++) {
+                const a = pts[i], b = pts[i + 1];
+                if (temp > a.temp && temp < b.temp) {
+                    correction = Number(a.correction) + (temp - a.temp) / (b.temp - a.temp) * (Number(b.correction) - Number(a.correction));
+                    break;
+                }
+            }
+        } else {
+            correction = (temp - cal) * factor;
+        }
+        if (correction === undefined || correction === null) return { error: 'No correction could be resolved.' };
+        out.calibration_temperature = cal;
+        out.correction_method = method;
+        out.correction_factor = factor;
+        out.temperature_correction = correction;
+        corrected = observed + correction;
+    }
+    out.corrected_lr = corrected;
+    if (fat === null) return Object.assign(out, { error: 'Enter the fat %.' });
+    if (fat < 0) return Object.assign(out, { error: 'Fat % cannot be negative.' });
+    const raw = corrected / (num(F.lr_divisor) || 4)
+        + (num(F.fat_coefficient) !== null ? num(F.fat_coefficient) : 0.21) * fat
+        + (num(F.constant) !== null ? num(F.constant) : 0.36);
+    const p = Math.pow(10, decimals);
+    out.snf_raw = raw;
+    out.snf = Math.round((raw + Number.EPSILON) * p) / p;
+    out.formula_version = F.formula_version || 'richmond-v1';
+    out.formula_text = `SNF = (CLR / ${num(F.lr_divisor) || 4}) + (${num(F.fat_coefficient) !== null ? num(F.fat_coefficient) : 0.21} × Fat) + ${num(F.constant) !== null ? num(F.constant) : 0.36}`;
+    const flags = [];
+    if (num(V.fat_min) !== null && fat < num(V.fat_min)) flags.push(`Fat ${fat}% is below the usual range.`);
+    if (num(V.fat_max) !== null && fat > num(V.fat_max)) flags.push(`Fat ${fat}% is above the usual range.`);
+    if (num(V.clr_min) !== null && corrected < num(V.clr_min)) flags.push(`Corrected CLR ${corrected} is below the usual range.`);
+    if (num(V.clr_max) !== null && corrected > num(V.clr_max)) flags.push(`Corrected CLR ${corrected} is above the usual range.`);
+    if (num(V.snf_min) !== null && out.snf < num(V.snf_min)) flags.push(`SNF ${out.snf}% is below the usual range.`);
+    if (num(V.snf_max) !== null && out.snf > num(V.snf_max)) flags.push(`SNF ${out.snf}% is above the usual range.`);
+    if (num(A.low_snf) !== null && out.snf < num(A.low_snf)) flags.push(`Low SNF: below the alert level ${A.low_snf}%.`);
+    out.flags = flags;
+    out.flag_status = flags.length ? 'unusual' : 'normal';
+    out.calculated_at = new Date().toISOString();
+    return out;
+}
+
+function calcMilkLabSnf() {
+    const mode = document.getElementById('mcLabClrMode')?.value || 'auto';
+    const autoOnly = ['mcLabOlrGroup', 'mcLabTempGroup'];
+    const manualOnly = ['mcLabManualClrGroup'];
+    autoOnly.forEach(id => { const el = document.getElementById(id); if (el) el.style.display = mode === 'manual' ? 'none' : 'block'; });
+    manualOnly.forEach(id => { const el = document.getElementById(id); if (el) el.style.display = mode === 'manual' ? 'block' : 'none'; });
+    const box = document.getElementById('mcLabResult');
+    if (!box) return;
+    const out = mcLabCompute(mcLabReadInputs(), _mcLabSettings);
+    _mcLabResult = out;
+    if (out.error) {
+        box.innerHTML = `<span style="color:#b91c1c">${escapeHtml(out.error)}</span>`
+            + (out.corrected_lr ? ` <span style="color:var(--text-light)">(Corrected CLR ${Number(out.corrected_lr).toFixed(2)})</span>` : '');
+        return;
+    }
+    const d = out.display_decimals;
+    box.innerHTML = `
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:6px">
+            <div>Fat: <strong>${Number(out.fat).toFixed(2)}%</strong></div>
+            <div>Observed LR: <strong>${out.observed_lr === null ? '—' : Number(out.observed_lr).toFixed(2)}</strong></div>
+            ${out.temperature_correction !== null ? `<div>Temperature correction: <strong>${Number(out.temperature_correction).toFixed(2)}</strong></div>` : '<div>Temperature correction: <strong>none</strong></div>'}
+            <div>Corrected CLR: <strong>${Number(out.corrected_lr).toFixed(2)}</strong></div>
+            <div>SNF: <strong style="font-size:15px;color:var(--primary)">${Number(out.snf).toFixed(d)}%</strong></div>
+            <div>Formula: <strong>${escapeHtml(out.formula_version)}</strong></div>
+            <div>Time: <strong>${escapeHtml(new Date(out.calculated_at).toLocaleTimeString())}</strong></div>
+        </div>
+        <div style="font-size:11px;color:var(--text-light);margin-top:4px">${escapeHtml(out.formula_text)}</div>
+        ${out.flags.length ? `<div style="margin-top:4px;color:#c2410c;font-size:12px">⚠️ ${out.flags.map(escapeHtml).join('<br>')}</div>` : ''}`;
+}
+
+function useMilkLabSnf() {
+    const out = _mcLabResult;
+    if (!out || out.error) { showToast('Enter valid fat and CLR first', 'warning'); return; }
+    const fatEl = document.getElementById('mcFat');
+    const snfEl = document.getElementById('mcSnf');
+    const clrEl = document.getElementById('mcClr');
+    if (fatEl) fatEl.value = Number(out.fat).toFixed(2);
+    if (snfEl) snfEl.value = Number(out.snf).toFixed(out.display_decimals);
+    if (clrEl) clrEl.value = Number(out.corrected_lr).toFixed(2);
+    if (typeof refreshEffectiveRate === 'function') refreshEffectiveRate();
+    if (typeof calcMilkAmount === 'function') calcMilkAmount();
+    showToast('SNF copied to the collection fields. The active rate chart recalculates the rate.');
+}
+
+async function saveMilkLabResult(recordId) {
+    const out = _mcLabResult;
+    if (!out || out.error) { showToast('Enter valid fat and CLR first', 'warning'); return; }
+    if (!recordId) {
+        showToast('Save the collection first, then open it again to attach a linked lab result.', 'warning');
+        return;
+    }
+    try {
+        let sample = null;
+        const list = await window.api.getLabSamples({ limit: 500 });
+        if (list && list.success) {
+            sample = (list.data || []).find(s => Number(s.collection_id) === Number(recordId)) || null;
+        }
+        if (!sample) {
+            const created = await window.api.saveLabSample({ collection_id: Number(recordId) });
+            if (!created || !created.success) { showToast(created?.error || 'Could not create the laboratory sample', 'error'); return; }
+            sample = created.data.sample;
+        }
+        const val = document.getElementById('mcLabTemp')?.value;
+        const payload = {
+            sample_id: sample.id,
+            clr_mode: out.clr_mode,
+            observed_lr: out.observed_lr,
+            actual_temperature: val === '' || val === undefined ? null : Number(val),
+            corrected_clr: out.clr_mode === 'manual' ? out.corrected_lr : undefined,
+            fat_source: 'manual',
+            fat_value: out.fat,
+            snf_source: 'calculated',
+            technician: document.getElementById('mcLabOperator')?.value || ''
+        };
+        const saved = await window.api.saveLabLactometer(payload);
+        if (!saved || !saved.success) { showToast(saved?.error || 'Could not save the lab result', 'error'); return; }
+        showToast(`Lab result saved to sample ${saved.data.sample.sample_no}`);
+    } catch (e) {
+        showToast('Error: ' + e.message, 'error');
+    }
 }
 
 function toggleMilkRateType() {
