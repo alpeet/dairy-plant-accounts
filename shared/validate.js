@@ -117,7 +117,10 @@ function validateParty(data) {
         if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return 'Please enter a valid email address';
     }
     if (data.address && data.address.length > 500) return 'Address is too long (max 500 characters)';
-    if (data.pan_vat && data.pan_vat.length > 50) return 'PAN/VAT is too long (max 50 characters)';
+    if (data.pan_vat !== undefined && data.pan_vat !== null && String(data.pan_vat).trim() !== '') {
+        const pan = String(data.pan_vat).trim();
+        if (!/^\d{9}$/.test(pan)) return 'PAN/VAT must be exactly 9 digits';
+    }
     if (data.notes && data.notes.length > 500) return 'Notes is too long (max 500 characters)';
 
     return null; // valid

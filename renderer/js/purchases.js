@@ -258,6 +258,12 @@ async function showPurchaseForm(purchaseId = null) {
                             <label>Notes</label>
                             <textarea class="form-control" name="notes">${escapeHtml(purchase ? purchase.notes : '')}</textarea>
                         </div>
+                        ${isEdit ? `<div class="form-group">
+                            <label>Correction Reason *</label>
+                            <input type="text" class="form-control" name="correction_reason" placeholder="Why is this issued voucher being corrected?" required>
+                            <small style="color:var(--text-light);font-size:11px">Only an administrator or accountant can correct an issued purchase voucher. The voucher number cannot change.</small>
+                        </div>` : ''}
+                        </div>
                     </div>
                 </div>
             </form>
@@ -464,8 +470,14 @@ async function savePurchase(purchaseId) {
         paid_amount: parseFloat(formData.get('paid_amount') || 0),
         payment_mode: formData.get('payment_mode'),
         status: formData.get('status'),
-        notes: formData.get('notes')
+        notes: formData.get('notes'),
+        correction_reason: formData.get('correction_reason') || ''
     };
+
+    if (purchaseId && String(purchaseData.correction_reason).trim().length < 3) {
+        showToast('A correction reason is required to change an issued purchase voucher', 'error');
+        return;
+    }
 
     const result = await window.api.savePurchase(purchaseData);
     if (result.success) {

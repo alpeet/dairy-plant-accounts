@@ -116,7 +116,11 @@ function savePayment(db, payment) {
         const bank_txn_id = null;
 
         logAudit(db, 'payments', paymentId, 'create', null, { ...payment, transaction_type: transactionType, receipt_no: receiptNo, doc_status: 'issued' }, payment.created_by);
-        return { id: paymentId, receipt_no: receiptNo, transaction_type: transactionType, bank_txn_id };
+        // Income Tax Act: a cash expense of Rs 50,000 or more may be disallowed.
+        const warning = (payment.type === 'payment' && String(payment.mode || '').toLowerCase() === 'cash' && round2(amount) >= 50000)
+            ? 'Cash payment of Rs 50,000 or more may be disallowed as an expense under Nepal income tax rules. Pay by bank or cheque.'
+            : null;
+        return { id: paymentId, receipt_no: receiptNo, transaction_type: transactionType, bank_txn_id, warning };
     });
     return trx();
 }
@@ -368,6 +372,7 @@ function cancelPayment(db, id, options = {}) {
     const reasonCode = options.reason_code || options.reasonCode || '';
     const reasonText = options.reason_text || options.reasonText || '';
     const changedBy = options.changedBy || options.changed_by || null;
+    const approverId = documents.resolveCancellationApprover(db, options, changedBy);
 
     // An advance already applied to a bill is part of that bill's settlement:
     // cancelling the payment would leave the bill settled by nothing. Refuse
@@ -399,7 +404,7 @@ function cancelPayment(db, id, options = {}) {
             : (payment.type === 'payment' ? 'payment_voucher' : 'advance_receipt');
         const cancel = documents.recordCancellation(db, {
             docType, docId: id, docNo: payment.receipt_no || '', date: payment.date,
-            reasonCode, reasonText, cancelledBy: changedBy, approvedBy: options.approved_by || null,
+            reasonCode, reasonText, cancelledBy: changedBy, approvedBy: approverId,
             reversalRef: `Ledger reversed for ${payment.receipt_no || ('payment #' + id)}`, adjustmentStatus: 'reversed'
         });
 

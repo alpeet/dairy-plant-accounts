@@ -715,6 +715,20 @@ function askCancellationReason(title, message) {
                     <label>Remarks *</label>
                     <textarea class="form-control" id="genericCancelReasonText" placeholder="Explain the cancellation"></textarea>
                 </div>
+                <div style="border-top:1px solid var(--border);margin-top:12px;padding-top:10px">
+                    <div style="font-weight:600;font-size:12px;margin-bottom:6px">Second-user approval (maker-checker) *</div>
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label>Approver Username</label>
+                            <input type="text" class="form-control" id="genericCancelApproverUser" placeholder="Another admin or accountant" autocomplete="off">
+                        </div>
+                        <div class="form-group">
+                            <label>Approver Password</label>
+                            <input type="password" class="form-control" id="genericCancelApproverPass" autocomplete="off">
+                        </div>
+                    </div>
+                    <small style="color:var(--text-light);font-size:11px">The same user cannot approve their own cancellation.</small>
+                </div>
             </div>
             <div class="modal-footer">
                 <button class="btn btn-secondary" onclick="closeCancelReasonDialog()">Close</button>
@@ -732,14 +746,20 @@ function closeCancelReasonDialog() {
 function confirmCancelReasonDialog() {
     const reason_code = document.getElementById('genericCancelReasonCode')?.value || '';
     const reason_text = document.getElementById('genericCancelReasonText')?.value || '';
+    const approver_username = (document.getElementById('genericCancelApproverUser')?.value || '').trim();
+    const approver_password = document.getElementById('genericCancelApproverPass')?.value || '';
     if (reason_code === 'other' && reason_text.trim().length < 3) {
         showToast('Explain the cancellation reason', 'error');
+        return;
+    }
+    if (!approver_username || !approver_password) {
+        showToast('Enter the second approver username and password', 'error');
         return;
     }
     const resolve = window._cancelReasonResolve;
     window._cancelReasonResolve = null;
     closeModal();
-    if (resolve) resolve({ reason_code, reason_text });
+    if (resolve) resolve({ reason_code, reason_text, approver_username, approver_password });
 }
 
 if (typeof window !== 'undefined') {

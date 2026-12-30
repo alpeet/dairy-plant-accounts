@@ -152,6 +152,20 @@ function savePurchase(db, purchaseData) {
         const purchase_no = _resolvePurchaseNo(db, _purchaseNo, date, id);
 
         if (id) {
+            // Issued purchase vouchers can only be corrected by an authorized
+            // user with a documented correction reason (same rule as sales).
+            const existing = db.prepare('SELECT * FROM purchases WHERE id = ?').get(id);
+            if (!existing) throw new Error('Purchase not found');
+            if (existing.doc_status === 'cancelled') throw new Error('A cancelled purchase voucher is read-only and cannot be changed');
+            const actor = purchaseData.created_by
+                ? db.prepare('SELECT id, role FROM users WHERE id = ?').get(purchaseData.created_by)
+                : null;
+            if (!actor || !['admin', 'accountant'].includes(actor.role)) {
+                throw new Error('Only an administrator or accountant can correct an issued purchase voucher');
+            }
+            if (!String(purchaseData.correction_reason || '').trim() || String(purchaseData.correction_reason).trim().length < 3) {
+                throw new Error('A correction reason is required to change an issued purchase voucher');
+            }
             // ── Revert old purchase ──
             const oldPurchase = db.prepare("SELECT * FROM purchases WHERE id = ?").get(id);
             if (!oldPurchase) throw new Error('Purchase not found');
@@ -258,6 +272,7 @@ function cancelPurchase(db, id, options = {}) {
         const docNo = purchase.purchase_no || purchase.bill_no || '';
         if (purchase.doc_status === 'cancelled') throw new Error(`Purchase voucher ${docNo} is already cancelled`);
         require('./period_locks').assertPeriodOpen(db, [purchase.date, purchase.accounting_date], 'Purchase cancellation');
+        const approverId = documents.resolveCancellationApprover(db, options, changedBy);
         const items = db.prepare("SELECT * FROM purchase_items WHERE purchase_id = ?").all(id);
 
         // Reverse stock (subtract what was added)
@@ -278,7 +293,7 @@ function cancelPurchase(db, id, options = {}) {
 
         const cancel = documents.recordCancellation(db, {
             docType: 'purchase_voucher', docId: id, docNo, date: purchase.date,
-            reasonCode, reasonText, cancelledBy: changedBy, approvedBy: options.approved_by || null,
+            reasonCode, reasonText, cancelledBy: changedBy, approvedBy: approverId,
             reversalRef: `Stock/ledger reversed for purchase ${docNo}`, adjustmentStatus: 'reversed'
         });
 

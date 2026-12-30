@@ -245,6 +245,7 @@ async function main() {
     // the send path must refuse a missing invoice without calling Meta.
     const cancelParty = seedParty(db, { name: 'Cancelled Store' });
     const cancelInvoice = seedSale(db, cancelParty, 'INV-2083-00006', 'unpaid', 500);
+    db.prepare("UPDATE sales SET doc_status = 'cancelled' WHERE id = ?").run(cancelInvoice);
     db.prepare('DELETE FROM sales WHERE id = ?').run(cancelInvoice);
     fake = makeFetch();
     result = await delivery.sendInvoice(db, { invoice_id: cancelInvoice, pdfBuffer: pdf, manual: true, fetchImpl: fake.impl });

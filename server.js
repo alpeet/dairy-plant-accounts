@@ -1332,11 +1332,15 @@ app.post('/api/sales/save', requireRole('operator'), (req, res) => {
 });
 
 app.post('/api/sales/delete', requireRole('accountant'), (req, res) => {
-    res.json(safeRun(() => ops.deleteSale(db, req.body.id, req.user?.id, req.body || {})));
+    const b = { ...(req.body || {}) }; delete b.approved_by;
+    res.json(safeRun(() => ops.deleteSale(db, b.id, req.user?.id, b)));
 });
 
 app.post('/api/sales/cancel', requireRole('accountant'), (req, res) => {
-    res.json(safeRun(() => ops.cancelSale(db, req.body.id, { ...(req.body || {}), changedBy: req.user?.id || null, approved_by: req.user?.id || null })));
+    // Maker-checker: the approver is verified from username + password, never
+    // from a user id supplied by the client.
+    const b = { ...(req.body || {}) }; delete b.approved_by;
+    res.json(safeRun(() => ops.cancelSale(db, b.id, { ...b, changedBy: req.user?.id || null })));
 });
 
 // ──────────────────────────────────────────────────────────────
@@ -1564,11 +1568,13 @@ app.post('/api/purchases/save', requireRole('operator'), (req, res) => {
 });
 
 app.post('/api/purchases/delete', requireRole('accountant'), (req, res) => {
-    res.json(safeRun(() => ops.deletePurchase(db, req.body.id, req.user?.id, req.body || {})));
+    const b = { ...(req.body || {}) }; delete b.approved_by;
+    res.json(safeRun(() => ops.deletePurchase(db, b.id, req.user?.id, b)));
 });
 
 app.post('/api/purchases/cancel', requireRole('accountant'), (req, res) => {
-    res.json(safeRun(() => ops.cancelPurchase(db, req.body.id, { ...(req.body || {}), changedBy: req.user?.id || null, approved_by: req.user?.id || null })));
+    const b = { ...(req.body || {}) }; delete b.approved_by;
+    res.json(safeRun(() => ops.cancelPurchase(db, b.id, { ...b, changedBy: req.user?.id || null })));
 });
 
 // ──────────────────────────────────────────────────────────────
@@ -1839,11 +1845,13 @@ app.post('/api/payments/list', (req, res) => {
 });
 
 app.post('/api/payments/delete', requireRole('accountant'), (req, res) => {
-    res.json(safeRun(() => ops.deletePayment(db, req.body.id, { ...(req.body || {}), changedBy: req.user?.id || null })));
+    const b = { ...(req.body || {}) }; delete b.approved_by;
+    res.json(safeRun(() => ops.deletePayment(db, b.id, { ...b, changedBy: req.user?.id || null })));
 });
 
 app.post('/api/payments/cancel', requireRole('accountant'), (req, res) => {
-    res.json(safeRun(() => ops.cancelPayment(db, req.body.id, { ...(req.body || {}), changedBy: req.user?.id || null, approved_by: req.user?.id || null })));
+    const b = { ...(req.body || {}) }; delete b.approved_by;
+    res.json(safeRun(() => ops.cancelPayment(db, b.id, { ...b, changedBy: req.user?.id || null })));
 });
 
 app.post('/api/payments/update', requireRole('operator'), (req, res) => {

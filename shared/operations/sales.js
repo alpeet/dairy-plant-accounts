@@ -135,7 +135,9 @@ function _clearSaleReceipts(db, saleId) {
     db.prepare(
         "DELETE FROM ledger_entries WHERE reference_type = 'payment_received' AND reference_id IN (SELECT id FROM payments WHERE reference_type = 'sale' AND reference_id = ?)"
     ).run(saleId);
-    db.prepare("DELETE FROM payments WHERE reference_type = 'sale' AND reference_id = ?").run(saleId);
+    // Numbered receipts are never deleted (database trigger + retention rule).
+    // They are marked cancelled and a fresh receipt is issued for the correction.
+    db.prepare("UPDATE payments SET doc_status = 'cancelled', cancelled_at = datetime('now','localtime') WHERE reference_type = 'sale' AND reference_id = ? AND COALESCE(doc_status,'issued') <> 'cancelled'").run(saleId);
 }
 
 /** @private */
@@ -493,6 +495,7 @@ function cancelSale(db, id, options = {}) {
         if (!sale) throw new Error('Sale not found');
         if (sale.doc_status === 'cancelled') throw new Error(`Invoice ${sale.invoice_no} is already cancelled`);
         require('./period_locks').assertPeriodOpen(db, [sale.date], 'Sale cancellation');
+        const approverId = documents.resolveCancellationApprover(db, options, changedBy);
         const items = db.prepare("SELECT * FROM sales_items WHERE sale_id = ?").all(id);
 
         // Restore FIFO lot consumptions before the stock movements are undone.
@@ -523,7 +526,7 @@ function cancelSale(db, id, options = {}) {
 
         const cancel = documents.recordCancellation(db, {
             docType: 'sales_invoice', docId: id, docNo: sale.invoice_no, date: sale.date,
-            reasonCode, reasonText, cancelledBy: changedBy, approvedBy: options.approved_by || null,
+            reasonCode, reasonText, cancelledBy: changedBy, approvedBy: approverId,
             reversalRef: `Stock/ledger reversed for invoice ${sale.invoice_no}`, adjustmentStatus: 'reversed'
         });
 

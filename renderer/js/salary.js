@@ -129,7 +129,8 @@ async function refreshSalary() {
 function showAddSalary(existingData) {
     const todayStr = today();
     const defaultMonth = todayStr.substring(0, 7);
-    const d = existingData || { employee_name: '', position: '', month: defaultMonth, basic_salary: 0, allowance: 0, advance: 0, deduction: 0, payment_date: todayStr, payment_mode: 'cash', remarks: '' };
+    const d = existingData || { employee_name: '', position: '', month: defaultMonth, basic_salary: 0, allowance: 0, advance: 0, deduction: 0, tds: 0, ssf_enabled: false, payment_date: todayStr, payment_mode: 'cash', remarks: '' };
+    const ssfOn = existingData ? (Number(existingData.ssf_employee || 0) > 0 || Number(existingData.ssf_employer || 0) > 0 || existingData.ssf_enabled === true) : false;
 
     showModal(`
         <div class="modal-header">
@@ -174,6 +175,17 @@ function showAddSalary(existingData) {
                 <div class="form-group">
                     <label>Deduction</label>
                     <input type="number" class="form-control" id="salDeduction" value="${d.deduction}" step="0.01" min="0">
+                </div>
+            </div>
+            <div class="form-row">
+                <div class="form-group">
+                    <label>TDS on Salary</label>
+                    <input type="number" class="form-control" id="salTds" value="${Number(d.tds || 0)}" step="0.01" min="0">
+                </div>
+                <div class="form-group">
+                    <label style="display:flex;align-items:center;gap:8px;margin-top:24px">
+                        <input type="checkbox" id="salSsf" ${ssfOn ? 'checked' : ''}> Apply SSF (11% employee + 20% employer of basic)
+                    </label>
                 </div>
             </div>
             <div class="form-row">
@@ -225,8 +237,9 @@ function showAddSalary(existingData) {
     })();
 
     // Auto-calculate net
-    document.querySelectorAll('#salBasic, #salAllowance, #salAdvance, #salDeduction').forEach(el => {
+    document.querySelectorAll('#salBasic, #salAllowance, #salAdvance, #salDeduction, #salTds, #salSsf').forEach(el => {
         el.addEventListener('input', updateSalaryNet);
+        el.addEventListener('change', updateSalaryNet);
     });
     updateSalaryNet();
 }
@@ -236,7 +249,10 @@ function updateSalaryNet() {
     const allowance = parseFloat(document.getElementById('salAllowance')?.value || 0);
     const advance = parseFloat(document.getElementById('salAdvance')?.value || 0);
     const deduction = parseFloat(document.getElementById('salDeduction')?.value || 0);
-    const net = basic + allowance - advance - deduction;
+    const tds = parseFloat(document.getElementById('salTds')?.value || 0);
+    const ssfOn = !!document.getElementById('salSsf')?.checked;
+    const ssfEmployee = ssfOn ? Math.round(basic * 11) / 100 : 0;
+    const net = basic + allowance - advance - deduction - tds - ssfEmployee;
     const el = document.getElementById('salNet');
     if (el) el.value = '₹ ' + net.toLocaleString('en-IN', { minimumFractionDigits: 2 });
 }
@@ -258,6 +274,8 @@ async function saveSalaryEntry(id) {
         allowance,
         advance,
         deduction,
+        tds: parseFloat(document.getElementById('salTds')?.value || 0),
+        ssf_enabled: !!document.getElementById('salSsf')?.checked,
         payment_date: document.getElementById('salPayDate')?.value || null,
         payment_mode: document.getElementById('salMode')?.value || 'cash',
         remarks: document.getElementById('salRemarks')?.value || ''

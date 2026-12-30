@@ -31,8 +31,10 @@ try {
     const productId = db.prepare("SELECT id FROM products WHERE name='Test Milk'").get().id;
     db.prepare("INSERT INTO users (username, password_hash, role) VALUES ('admin1', 'x', 'admin')").run();
     db.prepare("INSERT INTO users (username, password_hash, role) VALUES ('op1', 'x', 'operator')").run();
+    db.prepare("INSERT INTO users (username, password_hash, role) VALUES ('approver1', 'x', 'accountant')").run();
     const adminId = db.prepare("SELECT id FROM users WHERE username='admin1'").get().id;
     const opId = db.prepare("SELECT id FROM users WHERE username='op1'").get().id;
+    const approverId = db.prepare("SELECT id FROM users WHERE username='approver1'").get().id;
 
     const sale = (extra = {}) => ({
         invoice_no: '', date: '2083-04-05', party_id: partyId,
@@ -51,7 +53,7 @@ try {
     check('second invoice is INV-2083-00002', s2.invoice_no === 'INV-2083-00002', s2);
     check('third invoice is INV-2083-00003', s3.invoice_no === 'INV-2083-00003', s3);
 
-    const c3 = ops.cancelSale(db, s3.id, { reason_code: 'customer_cancelled', reason_text: 'Order cancelled', changedBy: adminId });
+    const c3 = ops.cancelSale(db, s3.id, { reason_code: 'customer_cancelled', reason_text: 'Order cancelled', changedBy: adminId, approved_by: approverId });
     check('third invoice cancelled with record', c3.cancelled === true && c3.cancellation_id > 0, c3);
     const row3 = db.prepare('SELECT * FROM sales WHERE id = ?').get(s3.id);
     check('cancelled invoice row retained', !!row3 && row3.doc_status === 'cancelled', row3 && row3.doc_status);
@@ -83,7 +85,7 @@ try {
     check('second receipt is CR-2083-00002', p2.receipt_no === 'CR-2083-00002', p2);
     check('third receipt is CR-2083-00003', p3.receipt_no === 'CR-2083-00003', p3);
     check('receipt sequence separate from invoice sequence', !p1.receipt_no.startsWith('INV-'));
-    const cp2 = ops.cancelPayment(db, p2.id, { reason_code: 'payment_not_completed', reason_text: 'Transaction failed', changedBy: adminId });
+    const cp2 = ops.cancelPayment(db, p2.id, { reason_code: 'payment_not_completed', reason_text: 'Transaction failed', changedBy: adminId, approved_by: approverId });
     check('receipt cancelled with record', cp2.cancelled === true);
     const prow2 = db.prepare('SELECT * FROM payments WHERE id = ?').get(p2.id);
     check('cancelled receipt retained with number', prow2 && prow2.doc_status === 'cancelled' && prow2.receipt_no === 'CR-2083-00002');

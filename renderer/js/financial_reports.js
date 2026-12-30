@@ -2573,7 +2573,11 @@ async function submitPaymentEntry() {
     if (result.success) {
         closeModal();
         const info = PAYMENT_TYPE_TREATMENTS[typeName];
-        showToast(info && !info.pnl ? 'Saved — balance-sheet movement (no P&L effect)' : 'Saved', 'success');
+        if (result.data && result.data.warning) {
+            showToast(result.data.warning, 'warning');
+        } else {
+            showToast(info && !info.pnl ? 'Saved — balance-sheet movement (no P&L effect)' : 'Saved', 'success');
+        }
         refreshAfterPaymentChange();
     } else {
         showToast(result.error || 'Failed to save payment', 'error');

@@ -953,12 +953,14 @@ authHandle('db:sales:save', async (event, saleData) => {
 
 authHandle('db:sales:delete', async (event, payload) => {
     const id = payload && typeof payload === 'object' ? payload.id : payload;
-    const opts = payload && typeof payload === 'object' ? payload : {};
+    const opts = payload && typeof payload === 'object' ? { ...payload } : {};
+    delete opts.approved_by;
     return safeRun(() => ops.deleteSale(db, id, currentUser && currentUser.id, opts));
 });
 
 authHandle('db:sales:cancel', async (event, payload = {}) => {
-    return safeRun(() => ops.cancelSale(db, payload.id, { ...payload, changedBy: currentUser && currentUser.id, approved_by: currentUser && currentUser.id }));
+    const b = { ...payload }; delete b.approved_by;
+    return safeRun(() => ops.cancelSale(db, b.id, { ...b, changedBy: currentUser && currentUser.id }));
 });
 
 // --- Billing & Voucher Control (numbering, cancellation, print log) ---
@@ -1163,12 +1165,14 @@ authHandle('db:purchases:save', async (event, purchaseData) => {
 
 authHandle('db:purchases:delete', async (event, payload) => {
     const id = payload && typeof payload === 'object' ? payload.id : payload;
-    const opts = payload && typeof payload === 'object' ? payload : {};
+    const opts = payload && typeof payload === 'object' ? { ...payload } : {};
+    delete opts.approved_by;
     return safeRun(() => ops.deletePurchase(db, id, currentUser && currentUser.id, opts));
 });
 
 authHandle('db:purchases:cancel', async (event, payload = {}) => {
-    return safeRun(() => ops.cancelPurchase(db, payload.id, { ...payload, changedBy: currentUser && currentUser.id, approved_by: currentUser && currentUser.id }));
+    const b = { ...payload }; delete b.approved_by;
+    return safeRun(() => ops.cancelPurchase(db, b.id, { ...b, changedBy: currentUser && currentUser.id }));
 });
 
 // --- Milk Collections ---
@@ -1347,12 +1351,14 @@ authHandle('db:payments:list', async (event, params = {}) => {
 
 authHandle('db:payments:delete', async (event, payload) => {
     const id = payload && typeof payload === 'object' ? payload.id : payload;
-    const opts = payload && typeof payload === 'object' ? payload : {};
+    const opts = payload && typeof payload === 'object' ? { ...payload } : {};
+    delete opts.approved_by;
     return safeRun(() => ops.deletePayment(db, id, { ...opts, changedBy: currentUser && currentUser.id }));
 });
 
 authHandle('db:payments:cancel', async (event, payload = {}) => {
-    return safeRun(() => ops.cancelPayment(db, payload.id, { ...payload, changedBy: currentUser && currentUser.id, approved_by: currentUser && currentUser.id }));
+    const b = { ...payload }; delete b.approved_by;
+    return safeRun(() => ops.cancelPayment(db, b.id, { ...b, changedBy: currentUser && currentUser.id }));
 });
 
 authHandle('db:payments:update', async (event, data) => {

@@ -1660,6 +1660,45 @@ function runMigrations(db) {
         console.log('Migration 50 (purchase voucher numbering) skipped:', e50.message);
     }
 
+    // Migration 51: database-level delete protection for issued documents, and
+    // salary TDS / SSF columns. Direct SQL DELETE of an issued invoice,
+    // purchase voucher or numbered receipt/payment is blocked by a trigger;
+    // the app cancels the row instead (doc_status = 'cancelled'). Cash
+    // collection and PDC payment rows carry no controlled number and stay
+    // deletable by their own edit/reversal paths. Additive and idempotent.
+    try {
+        db.exec(`
+            CREATE TRIGGER IF NOT EXISTS sales_block_delete_issued
+            BEFORE DELETE ON sales
+            WHEN COALESCE(OLD.doc_status, 'issued') <> 'cancelled'
+            BEGIN
+                SELECT RAISE(ABORT, 'Issued sales invoice cannot be deleted; cancel it with a documented reason');
+            END;
+            CREATE TRIGGER IF NOT EXISTS purchases_block_delete_issued
+            BEFORE DELETE ON purchases
+            WHEN COALESCE(OLD.doc_status, 'issued') <> 'cancelled'
+            BEGIN
+                SELECT RAISE(ABORT, 'Issued purchase voucher cannot be deleted; cancel it with a documented reason');
+            END;
+            CREATE TRIGGER IF NOT EXISTS payments_block_delete_numbered
+            BEFORE DELETE ON payments
+            WHEN OLD.receipt_no GLOB '*-[0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9]'
+            BEGIN
+                SELECT RAISE(ABORT, 'Numbered receipt or payment cannot be deleted; cancel it with a documented reason');
+            END;
+        `);
+        const srCols = db.prepare('PRAGMA table_info(salary_records)').all().map(c => c.name);
+        if (srCols.length) {
+            const ensureCol = (name, ddl) => { if (!srCols.includes(name)) db.exec(`ALTER TABLE salary_records ADD COLUMN ${ddl}`); };
+            ensureCol('gross_salary', 'gross_salary REAL DEFAULT 0.0');
+            ensureCol('ssf_employee', 'ssf_employee REAL DEFAULT 0.0');
+            ensureCol('ssf_employer', 'ssf_employer REAL DEFAULT 0.0');
+            ensureCol('tds', 'tds REAL DEFAULT 0.0');
+        }
+    } catch (e51) {
+        console.log('Migration 51 (issued-document delete triggers / salary TDS-SSF) skipped:', e51.message);
+    }
+
     // Backfill any parties that are still missing party_code (runs every startup)
     // This catches parties created by seed scripts, imports, or initial bulk inserts
     try {

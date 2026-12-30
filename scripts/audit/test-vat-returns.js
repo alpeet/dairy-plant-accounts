@@ -73,7 +73,9 @@ try {
         items: [{ product_id: gheeId, product_name: 'Ghee', quantity: 1, unit: 'kg', rate: 1000 }],
         paid_amount: 0, payment_mode: 'credit', buyer_pan: '987654321', created_by: opId
     });
-    ops.cancelSale(db, saleD.id, { reason_code: 'other', reason_text: 'Test cancellation', changedBy: adminId });
+    db.prepare("INSERT INTO users (username, password_hash, role) VALUES ('vatApprover', 'x', 'accountant')").run();
+    const vatApproverId = db.prepare("SELECT id FROM users WHERE username='vatApprover'").get().id;
+    ops.cancelSale(db, saleD.id, { reason_code: 'other', reason_text: 'Test cancellation', changedBy: adminId, approved_by: vatApproverId });
     const cn = ops.saveCreditNote(db, {
         note_type: 'credit', date: '2083-04-10', party_id: customerId, reason: 'Damaged goods returned',
         items: [{ product_id: gheeId, product_name: 'Ghee', quantity: 1, unit: 'kg', rate: 1000 }], created_by: opId

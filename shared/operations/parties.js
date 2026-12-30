@@ -93,6 +93,11 @@ function getParty(db, id) {
  * Supports extended fields: route_id, partner_type, profit_share_percent.
  */
 function saveParty(db, party) {
+    const panVat = String(party && party.pan_vat != null ? party.pan_vat : '').trim();
+    if (panVat && !/^\d{9}$/.test(panVat)) {
+        throw new Error('PAN/VAT must be exactly 9 digits');
+    }
+    party = { ...party, pan_vat: panVat };
     const trx = db.transaction(() => {
         if (party.id) {
             const oldParty = db.prepare("SELECT * FROM parties WHERE id = ?").get(party.id);

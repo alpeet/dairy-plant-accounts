@@ -58,39 +58,61 @@ function saveSalaryRecord(db, data) {
     const employeeId = emp ? emp.id : (data.employee_id || null);
 
     const trx = db.transaction(() => {
+        const r2 = (v) => Math.round((Number(v) || 0) * 100) / 100;
         const basic = parseFloat(data.basic_salary || 0);
         const allowance = parseFloat(data.allowance || 0);
         const advance = parseFloat(data.advance || 0);
         const deduction = parseFloat(data.deduction || 0);
-        const netSalary = basic + allowance - advance - deduction;
+        const tds = parseFloat(data.tds || 0);
+        if (![basic, allowance, advance, deduction, tds].every(Number.isFinite) || tds < 0) {
+            throw new Error('Salary amounts must be valid non-negative numbers');
+        }
+        // Social Security Fund: employee 11% and employer 20% of basic salary.
+        // It is opt-in per record or through setting salary_ssf_enabled = 1.
+        const setting = (key, def) => {
+            try {
+                const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key);
+                return row && row.value !== '' && row.value != null ? row.value : def;
+            } catch (e) { return def; }
+        };
+        const ssfEnabled = data.ssf_enabled === true || data.ssf_enabled === 1 || data.ssf_enabled === '1'
+            || (data.ssf_enabled === undefined && setting('salary_ssf_enabled', '0') === '1');
+        const ssfEmpRate = Number(data.ssf_employee_rate != null && data.ssf_employee_rate !== '' ? data.ssf_employee_rate : setting('salary_ssf_employee_rate', '11'));
+        const ssfErRate = Number(data.ssf_employer_rate != null && data.ssf_employer_rate !== '' ? data.ssf_employer_rate : setting('salary_ssf_employer_rate', '20'));
+        const ssfEmployee = ssfEnabled ? r2(basic * (Number.isFinite(ssfEmpRate) ? ssfEmpRate : 11) / 100) : 0;
+        const ssfEmployer = ssfEnabled ? r2(basic * (Number.isFinite(ssfErRate) ? ssfErRate : 20) / 100) : 0;
+        const gross = r2(basic + allowance);
+        // Employee SSF share and salary TDS are withheld from the payable salary.
+        const netSalary = r2(gross - advance - deduction - ssfEmployee - tds);
+        const extra = { gross_salary: gross, ssf_employee: ssfEmployee, ssf_employer: ssfEmployer, tds };
 
         if (data.id) {
             const oldRecord = db.prepare("SELECT * FROM salary_records WHERE id = ?").get(data.id);
             db.prepare(`
                 UPDATE salary_records SET employee_id=?, employee_name=?, position=?, month=?, 
-                    basic_salary=?, allowance=?, advance=?, deduction=?, net_salary=?,
+                    basic_salary=?, allowance=?, advance=?, deduction=?, gross_salary=?, ssf_employee=?, ssf_employer=?, tds=?, net_salary=?,
                     payment_date=?, payment_mode=?, remarks=?, updated_at=datetime('now','localtime')
                 WHERE id=?
             `).run(
                 employeeId, canonicalName, data.position || '', data.month,
-                basic, allowance, advance, deduction, netSalary,
+                basic, allowance, advance, deduction, gross, ssfEmployee, ssfEmployer, tds, netSalary,
                 data.payment_date || null, data.payment_mode || 'cash',
                 data.remarks || '', data.id
             );
-            logAudit(db, 'salary_records', data.id, 'update', oldRecord, data, data.created_by);
-            return { id: data.id };
+            logAudit(db, 'salary_records', data.id, 'update', oldRecord, { ...data, ...extra, net_salary: netSalary }, data.created_by);
+            return { id: data.id, ...extra, net_salary: netSalary };
         } else {
             const result = db.prepare(`
-                INSERT INTO salary_records (employee_id, employee_name, position, month, basic_salary, allowance, advance, deduction, net_salary, payment_date, payment_mode, remarks, created_by)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO salary_records (employee_id, employee_name, position, month, basic_salary, allowance, advance, deduction, gross_salary, ssf_employee, ssf_employer, tds, net_salary, payment_date, payment_mode, remarks, created_by)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             `).run(
                 employeeId, canonicalName, data.position || '', data.month,
-                basic, allowance, advance, deduction, netSalary,
+                basic, allowance, advance, deduction, gross, ssfEmployee, ssfEmployer, tds, netSalary,
                 data.payment_date || null, data.payment_mode || 'cash',
                 data.remarks || '', data.created_by || null
             );
-            logAudit(db, 'salary_records', result.lastInsertRowid, 'create', null, data, data.created_by);
-            return { id: result.lastInsertRowid };
+            logAudit(db, 'salary_records', result.lastInsertRowid, 'create', null, { ...data, ...extra, net_salary: netSalary }, data.created_by);
+            return { id: result.lastInsertRowid, ...extra, net_salary: netSalary };
         }
     });
     return trx();
@@ -113,7 +135,9 @@ function deleteSalaryRecord(db, id, changedBy = null) {
 function getSalarySummary(db, { month } = {}) {
     let query = `SELECT COALESCE(COUNT(*), 0) as count, COALESCE(SUM(net_salary), 0) as total, 
                         COALESCE(SUM(basic_salary), 0) as total_basic, COALESCE(SUM(allowance), 0) as total_allowance,
-                        COALESCE(SUM(advance), 0) as total_advance, COALESCE(SUM(deduction), 0) as total_deduction
+                        COALESCE(SUM(advance), 0) as total_advance, COALESCE(SUM(deduction), 0) as total_deduction,
+                        COALESCE(SUM(ssf_employee), 0) as total_ssf_employee, COALESCE(SUM(ssf_employer), 0) as total_ssf_employer,
+                        COALESCE(SUM(tds), 0) as total_tds
                  FROM salary_records WHERE 1=1`;
     const params = [];
     if (month) { query += " AND month = ?"; params.push(month); }

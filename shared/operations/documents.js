@@ -209,6 +209,37 @@ function validateCancellationReason(reasonCode, reasonText) {
     return { code: known.code, label: known.label, text };
 }
 
+/**
+ * Maker-checker: a cancellation needs a second user's approval.
+ * The approver can be given as username + password (verified here) or, for
+ * trusted internal callers/tests, as an approved_by user id. The approver must
+ * be an active administrator or accountant and must differ from the maker.
+ */
+function resolveCancellationApprover(db, options, changedBy) {
+    const o = options || {};
+    let approverId = o.approved_by || o.approvedBy || null;
+    const username = String(o.approver_username || o.approverUsername || '').trim();
+    const password = o.approver_password || o.approverPassword || '';
+    if (username || password) {
+        if (!username || !password) throw new Error('Enter both the approver username and password');
+        const auth = require('../auth');
+        const user = auth.getUserByUsername(db, username);
+        if (!user || !user.is_active || !auth.verifyPassword(password, user.password_hash)) {
+            throw new Error('Approver username or password is incorrect');
+        }
+        approverId = user.id;
+    }
+    if (!approverId) throw new Error('A second user must approve this cancellation (maker-checker)');
+    if (Number(approverId) === Number(changedBy)) {
+        throw new Error('The same user cannot approve their own cancellation; a second user is required');
+    }
+    const approver = db.prepare('SELECT id, role, is_active FROM users WHERE id = ?').get(approverId);
+    if (!approver || !approver.is_active || !['admin', 'accountant'].includes(approver.role)) {
+        throw new Error('The approver must be an active administrator or accountant');
+    }
+    return approver.id;
+}
+
 /** Record the cancellation of one document (called inside the caller's transaction). */
 function recordCancellation(db, data) {
     ensureDocumentTables(db);
@@ -405,6 +436,7 @@ module.exports = {
     takeDocumentNo,
     peekDocumentNo,
     validateCancellationReason,
+    resolveCancellationApprover,
     recordCancellation,
     listCancellations,
     logDocumentPrint,

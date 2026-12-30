@@ -162,8 +162,10 @@ try {
         paid_amount: 0, payment_mode: 'credit', created_by: adminId
     });
     check('new entry in April succeeds after the lock is lifted', !!aprilSale.id);
+    db.prepare("INSERT INTO users (username, password_hash, role) VALUES ('lockApprover', 'x', 'accountant')").run();
+    const lockApproverId = db.prepare("SELECT id FROM users WHERE username='lockApprover'").get().id;
     const cancelled = ops.cancelSale(db, sale.id, {
-        reason_code: 'other', reason_text: 'Now allowed', changedBy: adminId
+        reason_code: 'other', reason_text: 'Now allowed', changedBy: adminId, approved_by: lockApproverId
     });
     check('cancelling the April sale succeeds after lift', cancelled && cancelled.cancelled === true);
 

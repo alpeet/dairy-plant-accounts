@@ -238,7 +238,8 @@ try {
         // Remove ledger entries
         db.prepare("DELETE FROM ledger_entries WHERE reference_type = 'sale' AND reference_id = ?").run(sale2Id);
 
-        // Delete sale (cascades to items)
+        // Delete sale (cascades to items) — mark cancelled so the issued-row trigger allows cleanup
+        db.prepare("UPDATE sales SET doc_status = 'cancelled' WHERE id = ?").run(sale2Id);
         db.prepare("DELETE FROM sales WHERE id = ?").run(sale2Id);
     })();
 
@@ -367,6 +368,7 @@ try {
         }
 
         db.prepare("DELETE FROM ledger_entries WHERE reference_type = 'purchase' AND reference_id = ?").run(purchase1Id);
+        db.prepare("UPDATE purchases SET doc_status = 'cancelled' WHERE id = ?").run(purchase1Id);
         db.prepare("DELETE FROM purchases WHERE id = ?").run(purchase1Id);
     })();
 
