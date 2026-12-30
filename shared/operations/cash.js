@@ -176,7 +176,7 @@ function getDailyCashCollection(db, { from_date, to_date } = {}) {
                                  AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.reference_type = 'sale' AND p.reference_id = s.id)
                             THEN s.paid_amount ELSE 0 END), 0) as cash_paid
         FROM sales s
-        WHERE s.date >= ? AND s.date <= ?
+        WHERE s.date >= ? AND s.date <= ? AND COALESCE(s.doc_status, 'issued') <> 'cancelled'
         GROUP BY s.date ORDER BY s.date
     `).all(from, to);
 
@@ -184,7 +184,7 @@ function getDailyCashCollection(db, { from_date, to_date } = {}) {
     const cashSales = db.prepare(`
         SELECT date, COUNT(*) as count, COALESCE(SUM(grand_total), 0) as total, COALESCE(SUM(paid_amount), 0) as paid
         FROM sales
-        WHERE date >= ? AND date <= ? AND payment_mode = 'cash'
+        WHERE date >= ? AND date <= ? AND payment_mode = 'cash' AND COALESCE(doc_status, 'issued') <> 'cancelled'
         GROUP BY date ORDER BY date
     `).all(from, to);
 
@@ -192,7 +192,7 @@ function getDailyCashCollection(db, { from_date, to_date } = {}) {
     const cashReceipts = db.prepare(`
         SELECT date, COUNT(*) as count, COALESCE(SUM(amount), 0) as total
         FROM payments
-        WHERE date >= ? AND date <= ? AND type = 'receipt' AND mode = 'cash'
+        WHERE date >= ? AND date <= ? AND type = 'receipt' AND mode = 'cash' AND COALESCE(doc_status, 'issued') <> 'cancelled'
         GROUP BY date ORDER BY date
     `).all(from, to);
 
@@ -200,7 +200,7 @@ function getDailyCashCollection(db, { from_date, to_date } = {}) {
     const cashPayments = db.prepare(`
         SELECT date, COUNT(*) as count, COALESCE(SUM(amount), 0) as total
         FROM payments
-        WHERE date >= ? AND date <= ? AND type = 'payment' AND mode = 'cash'
+        WHERE date >= ? AND date <= ? AND type = 'payment' AND mode = 'cash' AND COALESCE(doc_status, 'issued') <> 'cancelled'
         GROUP BY date ORDER BY date
     `).all(from, to);
 

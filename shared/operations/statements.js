@@ -696,7 +696,7 @@ function getPartyStatement(db, { party_id, from_date, to_date, transaction_type,
     // textual (Party_Ledger import): match this party's payments by date +
     // amount + direction. Read-only — it only enriches what is displayed.
     try {
-        const partyPayments = db.prepare('SELECT date, accounting_date, amount, mode, notes, type FROM payments WHERE party_id = ?').all(party_id);
+        const partyPayments = db.prepare("SELECT date, accounting_date, amount, mode, notes, type FROM payments WHERE party_id = ? AND COALESCE(doc_status, 'issued') <> 'cancelled'").all(party_id);
         for (const e of entries) {
             if (e.reference_type !== 'payment_received' && e.reference_type !== 'payment_made') continue;
             if (e.payment_mode || e.payment_mode_made) continue;

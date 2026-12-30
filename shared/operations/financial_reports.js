@@ -53,7 +53,8 @@ function getProfitLoss(db, { from_date, to_date } = {}) {
     // Total sales (all modes)    // Sales revenue at the SAME rounding the company ledger displays per row
     // (row-rounded 2 dp sums — audit decision: aggregates = Σ round2(row)).
     const saleRows = db.prepare(
-        `SELECT grand_total FROM sales WHERE date >= ? AND date <= ?`
+        `SELECT grand_total FROM sales WHERE date >= ? AND date <= ?
+           AND COALESCE(doc_status, 'issued') <> 'cancelled'`
     ).all(from, to);
     const totalSales = {
         total: round2(saleRows.reduce((s, r) => s + round2(r.grand_total), 0)),
@@ -66,6 +67,7 @@ function getProfitLoss(db, { from_date, to_date } = {}) {
         SELECT COALESCE(SUM(amount), 0) as total, COUNT(*) as count
         FROM payments
         WHERE date >= ? AND date <= ? AND type = 'receipt'
+          AND COALESCE(doc_status, 'issued') <> 'cancelled'
     `).get(from, to);
 
     // ── Expense Sources ──
@@ -120,6 +122,7 @@ function getProfitLoss(db, { from_date, to_date } = {}) {
         SELECT COALESCE(SUM(amount), 0) as total, COUNT(*) as count
         FROM payments
         WHERE date >= ? AND date <= ? AND type = 'payment'
+          AND COALESCE(doc_status, 'issued') <> 'cancelled'
     `).get(from, to);
 
     // Other income rows (category 'Income' in the Expenses register)
@@ -134,6 +137,7 @@ function getProfitLoss(db, { from_date, to_date } = {}) {
                COALESCE(SUM(amount), 0) as total, COUNT(*) as count
         FROM payments
         WHERE date >= ? AND date <= ?
+          AND COALESCE(doc_status, 'issued') <> 'cancelled'
           AND transaction_type IN ('advance', 'advance_returned', 'loan_given', 'loan_received', 'loan_repayment')
         GROUP BY transaction_type, type
     `).all(from, to);
@@ -291,6 +295,7 @@ function getProfitLossByMonth(db, { from_date, to_date } = {}) {
     const receipts = db.prepare(`
         SELECT substr(date, 1, 7) as ym, COALESCE(SUM(amount), 0) as total, COUNT(*) as count
         FROM payments WHERE date >= ? AND date <= ? AND type = 'receipt'
+          AND COALESCE(doc_status, 'issued') <> 'cancelled'
         GROUP BY ym
     `).all(from, to);
     // 'Income' rows are revenue; the rest of other_expenses are operating costs

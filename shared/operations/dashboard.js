@@ -25,24 +25,24 @@ function getDashboard(db) {
     const today = todayBSDate();
 
     const todaySales = db.prepare(
-        "SELECT COALESCE(SUM(grand_total), 0) as total, COALESCE(SUM(paid_amount), 0) as paid FROM sales WHERE date = ?"
+        "SELECT COALESCE(SUM(grand_total), 0) as total, COALESCE(SUM(paid_amount), 0) as paid FROM sales WHERE date = ? AND COALESCE(doc_status, 'issued') <> 'cancelled'"
     ).get(today);
 
     const todayPurchases = db.prepare(
-        "SELECT COALESCE(SUM(grand_total), 0) as total, COALESCE(SUM(paid_amount), 0) as paid FROM purchases WHERE date = ?"
+        "SELECT COALESCE(SUM(grand_total), 0) as total, COALESCE(SUM(paid_amount), 0) as paid FROM purchases WHERE date = ? AND COALESCE(doc_status, 'issued') <> 'cancelled'"
     ).get(today);
 
     // ── Cash Position ──
     const todayCashSales = db.prepare(
-        "SELECT COALESCE(SUM(grand_total), 0) as total, COALESCE(SUM(paid_amount), 0) as paid FROM sales WHERE date = ? AND payment_mode = 'cash'"
+        "SELECT COALESCE(SUM(grand_total), 0) as total, COALESCE(SUM(paid_amount), 0) as paid FROM sales WHERE date = ? AND payment_mode = 'cash' AND COALESCE(doc_status, 'issued') <> 'cancelled'"
     ).get(today);
 
     const todayCashReceipts = db.prepare(
-        "SELECT COALESCE(SUM(amount), 0) as total FROM payments WHERE date = ? AND type = 'receipt' AND mode = 'cash'"
+        "SELECT COALESCE(SUM(amount), 0) as total FROM payments WHERE date = ? AND type = 'receipt' AND mode = 'cash' AND COALESCE(doc_status, 'issued') <> 'cancelled'"
     ).get(today);
 
     const todayCashPayments = db.prepare(
-        "SELECT COALESCE(SUM(amount), 0) as total FROM payments WHERE date = ? AND type = 'payment' AND mode = 'cash'"
+        "SELECT COALESCE(SUM(amount), 0) as total FROM payments WHERE date = ? AND type = 'payment' AND mode = 'cash' AND COALESCE(doc_status, 'issued') <> 'cancelled'"
     ).get(today);
 
     const todayPettyCash = db.prepare(
@@ -67,11 +67,11 @@ function getDashboard(db) {
 
     // ── Receivables & Payables ──
     const receivables = db.prepare(
-        "SELECT COALESCE(SUM(grand_total - paid_amount), 0) as total FROM sales WHERE status IN ('unpaid', 'partial')"
+        "SELECT COALESCE(SUM(grand_total - paid_amount), 0) as total FROM sales WHERE status IN ('unpaid', 'partial') AND COALESCE(doc_status, 'issued') <> 'cancelled'"
     ).get();
 
     const payables = db.prepare(
-        "SELECT COALESCE(SUM(grand_total - paid_amount), 0) as total FROM purchases WHERE status IN ('unpaid', 'partial')"
+        "SELECT COALESCE(SUM(grand_total - paid_amount), 0) as total FROM purchases WHERE status IN ('unpaid', 'partial') AND COALESCE(doc_status, 'issued') <> 'cancelled'"
     ).get();
 
     // ── Quick Profit Snapshot (Today) ──
@@ -122,11 +122,11 @@ function getDashboard(db) {
     // dates like 2083-03-32 (BS months can have 29–32 days, not valid AD dates),
     // so use a plain string slice instead.
     const monthlySales = db.prepare(
-        "SELECT substr(date, 1, 7) as month, COALESCE(SUM(grand_total), 0) as total FROM sales WHERE date LIKE '____-__-__' GROUP BY month ORDER BY month"
+        "SELECT substr(date, 1, 7) as month, COALESCE(SUM(grand_total), 0) as total FROM sales WHERE date LIKE '____-__-__' AND COALESCE(doc_status, 'issued') <> 'cancelled' GROUP BY month ORDER BY month"
     ).all().slice(-6);
 
     const monthlyPurchases = db.prepare(
-        "SELECT substr(date, 1, 7) as month, COALESCE(SUM(grand_total), 0) as total FROM purchases WHERE date LIKE '____-__-__' GROUP BY month ORDER BY month"
+        "SELECT substr(date, 1, 7) as month, COALESCE(SUM(grand_total), 0) as total FROM purchases WHERE date LIKE '____-__-__' AND COALESCE(doc_status, 'issued') <> 'cancelled' GROUP BY month ORDER BY month"
     ).all().slice(-6);
 
     // Milk received per BS month — same slice pattern as sales/purchases so

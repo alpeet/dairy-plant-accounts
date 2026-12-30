@@ -45,6 +45,32 @@ function _account(key) {
     return ACCOUNTS[key] || { code: '9999', name: key, type: 'expense' };
 }
 
+// Posted journal vouchers (journal_vouchers.js) store their lines by Chart of
+// Accounts code. A standard account code maps back to its existing key so the
+// posted voucher merges into the same account as the derived entries. Custom
+// accounts keep their code as the key and are resolved from chart_of_accounts.
+const CODE_TO_KEY = {};
+for (const k of Object.keys(ACCOUNTS)) CODE_TO_KEY[ACCOUNTS[k].code] = k;
+
+function _coaMap(db) {
+    const map = new Map();
+    try {
+        if (_hasTable(db, 'chart_of_accounts')) {
+            for (const r of db.prepare('SELECT code, name, type FROM chart_of_accounts').all()) {
+                map.set(String(r.code), { code: r.code, name: r.name, type: r.type });
+            }
+        }
+    } catch (e) { /* chart_of_accounts not created yet */ }
+    return map;
+}
+
+function _acctFor(key, coa) {
+    if (ACCOUNTS[key]) return ACCOUNTS[key];
+    const c = coa.get(String(key));
+    if (c) return c;
+    return { code: '9999', name: key, type: 'expense' };
+}
+
 function _hasTable(db, name) {
     try { return !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name); } catch (e) { return false; }
 }
@@ -66,10 +92,15 @@ function _expenseAccount(category, head) {
 function buildJournal(db, { from_date = '', to_date = '' } = {}) {
     const entries = [];
     let seq = 0;
+    const coa = _coaMap(db);
     const add = (date, refType, refNo, description, lines) => {
         if (!date) return;
         const clean = lines
-            .map(l => ({ account: l.account, account_name: _account(l.account).name, account_type: _account(l.account).type, debit: round2(l.debit || 0), credit: round2(l.credit || 0) }))
+            .map(l => {
+                const key = CODE_TO_KEY[l.account] || l.account;
+                const acct = _acctFor(key, coa);
+                return { account: key, account_code: acct.code || '', account_name: acct.name, account_type: acct.type, debit: round2(l.debit || 0), credit: round2(l.credit || 0) };
+            })
             .filter(l => l.debit !== 0 || l.credit !== 0);
         if (!clean.length) return;
         const dr = round2(clean.reduce((s, l) => s + l.debit, 0));
@@ -315,6 +346,24 @@ function buildJournal(db, { from_date = '', to_date = '' } = {}) {
         }
     } catch (e) { /* table missing */ }
 
+    // 15. Posted journal vouchers (stored, manually entered). Draft, approved
+    // and cancelled vouchers are excluded. Posted vouchers are balanced at
+    // save time, so they never add a balancing plug.
+    try {
+        if (_hasTable(db, 'journal_vouchers') && _hasTable(db, 'journal_voucher_lines') && _hasTable(db, 'chart_of_accounts')) {
+            const vouchers = db.prepare("SELECT * FROM journal_vouchers WHERE status = 'posted'").all();
+            for (const v of vouchers) {
+                const lines = db.prepare(`SELECT l.debit, l.credit, a.code AS account_code, a.name AS account_name
+                    FROM journal_voucher_lines l
+                    JOIN chart_of_accounts a ON a.id = l.account_id
+                    WHERE l.voucher_id = ? ORDER BY l.line_no, l.id`).all(v.id);
+                add(v.date, 'journal_voucher', v.voucher_no,
+                    (v.narration || ('Journal voucher ' + v.voucher_no)) + (v.reference_no ? ' (Ref: ' + v.reference_no + ')' : ''),
+                    lines.map(l => ({ account: l.account_code, debit: l.debit, credit: l.credit })));
+            }
+        }
+    } catch (e) { /* journal voucher tables not present */ }
+
     entries.sort((a, b) => (a.date === b.date ? a.seq - b.seq : a.date.localeCompare(b.date)));
     const from = from_date || '';
     const to = to_date || '';
@@ -338,16 +387,20 @@ function getTrialBalance(db, { from_date = '', to_date = '' } = {}) {
     const { all_entries } = buildJournal(db, { from_date: '', to_date });
     const inRange = all_entries.filter(e => !from_date || e.date >= from_date);
     const map = new Map();
-    const touch = (key) => {
+    const touch = (key, line) => {
         if (!map.has(key)) {
-            const a = _account(key);
+            const a = ACCOUNTS[key] || {
+                code: (line && line.account_code) || key,
+                name: (line && line.account_name) || key,
+                type: (line && line.account_type) || 'expense'
+            };
             map.set(key, { account: key, code: a.code, name: a.name, type: a.type, debit: 0, credit: 0, balance: 0, balance_side: 'Dr' });
         }
         return map.get(key);
     };
     for (const e of inRange) {
         for (const l of e.lines) {
-            const r = touch(l.account);
+            const r = touch(l.account, l);
             r.debit = round2(r.debit + l.debit);
             r.credit = round2(r.credit + l.credit);
         }

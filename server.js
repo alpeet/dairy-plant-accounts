@@ -1406,6 +1406,47 @@ app.post('/api/general-ledger/cash-flow', requireRole('staff'), (req, res) => {
     res.json(safeRun(() => ops.getCashFlowStatement(db, req.body || {})));
 });
 
+// ── Journal Vouchers & Chart of Accounts (Sprint 1) ──
+app.post('/api/journal/accounts/list', requireRole('staff'), (req, res) => {
+    res.json(safeRun(() => ops.journalVouchers.listAccounts(db, req.body || {})));
+});
+app.post('/api/journal/accounts/save', requireRole('accountant'), (req, res) => {
+    res.json(safeRun(() => ops.journalVouchers.saveAccount(db, req.body || {}, req.user?.id || null)));
+});
+app.post('/api/journal/accounts/delete', requireRole('admin'), (req, res) => {
+    res.json(safeRun(() => ops.journalVouchers.deleteAccount(db, req.body.id, req.user?.id || null)));
+});
+app.post('/api/journal/list', requireRole('staff'), (req, res) => {
+    res.json(safeRun(() => ops.journalVouchers.listVouchers(db, req.body || {})));
+});
+app.post('/api/journal/register', requireRole('staff'), (req, res) => {
+    res.json(safeRun(() => ops.journalVouchers.getVoucherRegister(db, req.body || {})));
+});
+app.post('/api/journal/get', requireRole('staff'), (req, res) => {
+    res.json(safeRun(() => ops.journalVouchers.getVoucher(db, req.body.id)));
+});
+app.post('/api/journal/account-ledger', requireRole('staff'), (req, res) => {
+    res.json(safeRun(() => ops.journalVouchers.getAccountLedger(db, req.body || {})));
+});
+app.post('/api/journal/save', requireRole('accountant'), (req, res) => {
+    res.json(safeRun(() => ops.journalVouchers.saveVoucher(db, { ...(req.body || {}), changed_by: req.user?.id || null })));
+});
+app.post('/api/journal/approve', requireRole('accountant'), (req, res) => {
+    res.json(safeRun(() => ops.journalVouchers.approveVoucher(db, req.body.id, req.user?.id || null)));
+});
+app.post('/api/journal/return', requireRole('accountant'), (req, res) => {
+    res.json(safeRun(() => ops.journalVouchers.returnVoucher(db, req.body.id, req.user?.id || null, req.body.reason)));
+});
+app.post('/api/journal/post', requireRole('accountant'), (req, res) => {
+    res.json(safeRun(() => ops.journalVouchers.postVoucher(db, req.body.id, req.user?.id || null)));
+});
+app.post('/api/journal/cancel', requireRole('accountant'), (req, res) => {
+    res.json(safeRun(() => ops.journalVouchers.cancelVoucher(db, req.body.id, req.user?.id || null, req.body.reason)));
+});
+app.post('/api/journal/reverse', requireRole('accountant'), (req, res) => {
+    res.json(safeRun(() => ops.journalVouchers.reverseVoucher(db, req.body.id, req.user?.id || null, { date: req.body.date, reason: req.body.reason })));
+});
+
 app.post('/api/tds/list', requireRole('staff'), (req, res) => {
     res.json(safeRun(() => ops.listTds(db, req.body || {})));
 });
@@ -1522,8 +1563,12 @@ app.post('/api/purchases/save', requireRole('operator'), (req, res) => {
     res.json(safeRun(() => ops.savePurchase(db, { ...req.body, created_by: req.user?.id || null })));
 });
 
-app.post('/api/purchases/delete', requireRole('operator'), (req, res) => {
-    res.json(safeRun(() => ops.deletePurchase(db, req.body.id, req.user?.id)));
+app.post('/api/purchases/delete', requireRole('accountant'), (req, res) => {
+    res.json(safeRun(() => ops.deletePurchase(db, req.body.id, req.user?.id, req.body || {})));
+});
+
+app.post('/api/purchases/cancel', requireRole('accountant'), (req, res) => {
+    res.json(safeRun(() => ops.cancelPurchase(db, req.body.id, { ...(req.body || {}), changedBy: req.user?.id || null, approved_by: req.user?.id || null })));
 });
 
 // ──────────────────────────────────────────────────────────────

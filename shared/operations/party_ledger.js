@@ -157,7 +157,8 @@ function collectModuleRows(db) {
     let payments = [];
     try {
         payments = db.prepare(`SELECT id, party_id, date, type, transaction_type, amount, notes,
-                                      reference_type, reference_id FROM payments`).all();
+                                      reference_type, reference_id FROM payments
+                                 WHERE COALESCE(doc_status, 'issued') <> 'cancelled'`).all();
     } catch (e) { payments = []; }
     // Money-out payments already on the account by their own row. A petty-cash
     // voucher from the Payment / Advance sheet is the cash-box view of the same

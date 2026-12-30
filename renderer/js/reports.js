@@ -451,8 +451,8 @@ async function showPurchaseRegister(fromDate, toDate, partyId = '', status = '')
         </div>
         <div class="table-container">
             <table>
-                <thead><tr><th>Date</th><th>Bill No</th><th>Supplier</th><th>Items</th><th class="text-right">Gross</th><th class="text-right">Charges</th><th class="text-right">Net</th><th class="text-right">Paid</th><th class="text-right">Due</th><th>Status</th><th class="actions">Actions</th></tr></thead>
-                <tbody>${data.purchases.map(p => `<tr><td>${formatDate(p.date)}</td><td>${escapeHtml(p.bill_no)}</td><td>${escapeHtml(p.party_name)}</td><td style="max-width:200px;font-size:11px">${escapeHtml((p.products_summary||'').substring(0,60))}${(p.products_summary||'').length > 60 ? '...' : ''}</td><td class="text-right">${formatCurrency(p.subtotal)}</td><td class="text-right">${formatCurrency((p.transport_charges||0)+(p.extra_charges||0))}</td><td class="text-right">${formatCurrency(p.grand_total)}</td><td class="text-right">${formatCurrency(p.paid_amount)}</td><td class="text-right" style="color:${(p.grand_total - p.paid_amount) > 0 ? 'var(--danger)' : 'var(--accent)'}">${formatCurrency(p.grand_total - p.paid_amount)}</td><td>${statusBadge(p.status)}</td>
+                <thead><tr><th>Date</th><th>Voucher / Bill No</th><th>Supplier</th><th>Items</th><th class="text-right">Gross</th><th class="text-right">Charges</th><th class="text-right">Net</th><th class="text-right">Paid</th><th class="text-right">Due</th><th>Status</th><th class="actions">Actions</th></tr></thead>
+                <tbody>${data.purchases.map(p => `<tr><td>${formatDate(p.date)}</td><td>${escapeHtml(p.purchase_no || '—')}<br><span style="font-size:11px;color:var(--text-light)">Bill: ${escapeHtml(p.bill_no)}</span></td><td>${escapeHtml(p.party_name)}</td><td style="max-width:200px;font-size:11px">${escapeHtml((p.products_summary||'').substring(0,60))}${(p.products_summary||'').length > 60 ? '...' : ''}</td><td class="text-right">${formatCurrency(p.subtotal)}</td><td class="text-right">${formatCurrency((p.transport_charges||0)+(p.extra_charges||0))}</td><td class="text-right">${formatCurrency(p.grand_total)}</td><td class="text-right">${formatCurrency(p.paid_amount)}</td><td class="text-right" style="color:${(p.grand_total - p.paid_amount) > 0 ? 'var(--danger)' : 'var(--accent)'}">${formatCurrency(p.grand_total - p.paid_amount)}</td><td>${statusBadge(p.status)}</td>
     <td class="actions">
         <button class="btn btn-primary btn-sm" onclick="navigateTo('purchases')" title="Edit in Purchases">✏️</button>
         <button class="btn btn-danger btn-sm" onclick="deletePurchaseFromRegister(${p.id})" title="Delete">🗑</button>
@@ -1603,18 +1603,20 @@ async function deleteSaleFromRegister(id) {
 // Helper: Delete purchase directly from Purchase Register
 // ============================================================
 async function deletePurchaseFromRegister(id) {
-    const confirmed = await confirmAction(
-        'Delete this purchase?',
-        'This will permanently remove the purchase bill and all its items. This action cannot be undone.',
-        'Yes, Delete Purchase'
+    const reason = await askCancellationReason(
+        'Cancel this purchase voucher?',
+        'The voucher and its number stay in the register as Cancelled. Stock and supplier ledger effects are reversed.'
     );
-    if (!confirmed) return;
-    const result = await window.api.deletePurchase(id);
+    if (!reason) return;
+    const payload = { id, ...reason };
+    const result = window.api.cancelPurchase
+        ? await window.api.cancelPurchase(payload)
+        : await window.api.deletePurchase(payload);
     if (result.success) {
-        showToast('Purchase deleted successfully!', 'success');
+        showToast('Purchase voucher cancelled', 'success');
         applyPurchaseRegister();
     } else {
-        showToast('Error: ' + (result.error || 'Failed to delete'), 'error');
+        showToast('Error: ' + (result.error || 'Failed to cancel'), 'error');
     }
 }
 

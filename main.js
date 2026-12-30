@@ -182,7 +182,20 @@ function requiredRoleForChannel(channel) {
         'db:bank:statement-preview': 'operator',
         'db:bank:statement-commit': 'operator',
         'db:period-locks:add': 'admin',
-        'db:period-locks:lift': 'admin'
+        'db:period-locks:lift': 'admin',
+        'db:journal:accounts:list': 'staff',
+        'db:journal:accounts:save': 'accountant',
+        'db:journal:accounts:delete': 'admin',
+        'db:journal:list': 'staff',
+        'db:journal:register': 'staff',
+        'db:journal:get': 'staff',
+        'db:journal:account-ledger': 'staff',
+        'db:journal:save': 'accountant',
+        'db:journal:approve': 'accountant',
+        'db:journal:return': 'accountant',
+        'db:journal:post': 'accountant',
+        'db:journal:cancel': 'accountant',
+        'db:journal:reverse': 'accountant'
     };
     if (explicit[channel]) return explicit[channel];
     // Read-only channels: get/list/statement/report/etc. stay available to viewer.
@@ -1018,6 +1031,46 @@ authHandle('db:tds:report', async (event, params = {}) => {
     return safeRun(() => ops.getTdsReport(db, params));
 });
 
+authHandle('db:journal:accounts:list', async (event, params = {}) => {
+    return safeRun(() => ops.journalVouchers.listAccounts(db, params));
+});
+authHandle('db:journal:accounts:save', async (event, data = {}) => {
+    return safeRun(() => ops.journalVouchers.saveAccount(db, data, currentUser && currentUser.id));
+});
+authHandle('db:journal:accounts:delete', async (event, id) => {
+    return safeRun(() => ops.journalVouchers.deleteAccount(db, id, currentUser && currentUser.id));
+});
+authHandle('db:journal:list', async (event, params = {}) => {
+    return safeRun(() => ops.journalVouchers.listVouchers(db, params));
+});
+authHandle('db:journal:register', async (event, params = {}) => {
+    return safeRun(() => ops.journalVouchers.getVoucherRegister(db, params));
+});
+authHandle('db:journal:get', async (event, id) => {
+    return safeRun(() => ops.journalVouchers.getVoucher(db, id));
+});
+authHandle('db:journal:account-ledger', async (event, params = {}) => {
+    return safeRun(() => ops.journalVouchers.getAccountLedger(db, params));
+});
+authHandle('db:journal:save', async (event, data = {}) => {
+    return safeRun(() => ops.journalVouchers.saveVoucher(db, { ...(data || {}), changed_by: currentUser && currentUser.id }));
+});
+authHandle('db:journal:approve', async (event, id) => {
+    return safeRun(() => ops.journalVouchers.approveVoucher(db, id, currentUser && currentUser.id));
+});
+authHandle('db:journal:return', async (event, payload = {}) => {
+    return safeRun(() => ops.journalVouchers.returnVoucher(db, payload.id, currentUser && currentUser.id, payload.reason));
+});
+authHandle('db:journal:post', async (event, id) => {
+    return safeRun(() => ops.journalVouchers.postVoucher(db, id, currentUser && currentUser.id));
+});
+authHandle('db:journal:cancel', async (event, payload = {}) => {
+    return safeRun(() => ops.journalVouchers.cancelVoucher(db, payload.id, currentUser && currentUser.id, payload.reason));
+});
+authHandle('db:journal:reverse', async (event, payload = {}) => {
+    return safeRun(() => ops.journalVouchers.reverseVoucher(db, payload.id, currentUser && currentUser.id, { date: payload.date, reason: payload.reason }));
+});
+
 authHandle('db:fixed-assets:list', async (event, params = {}) => {
     return safeRun(() => ops.listFixedAssets(db, params));
 });
@@ -1108,8 +1161,14 @@ authHandle('db:purchases:save', async (event, purchaseData) => {
     return safeRun(() => ops.savePurchase(db, { ...(purchaseData || {}), created_by: currentUser && currentUser.id }));
 });
 
-authHandle('db:purchases:delete', async (event, id) => {
-    return safeRun(() => ops.deletePurchase(db, id, currentUser && currentUser.id));
+authHandle('db:purchases:delete', async (event, payload) => {
+    const id = payload && typeof payload === 'object' ? payload.id : payload;
+    const opts = payload && typeof payload === 'object' ? payload : {};
+    return safeRun(() => ops.deletePurchase(db, id, currentUser && currentUser.id, opts));
+});
+
+authHandle('db:purchases:cancel', async (event, payload = {}) => {
+    return safeRun(() => ops.cancelPurchase(db, payload.id, { ...payload, changedBy: currentUser && currentUser.id, approved_by: currentUser && currentUser.id }));
 });
 
 // --- Milk Collections ---
@@ -2618,7 +2677,8 @@ authHandle('wa:send-invoice', async (event, payload = {}) => {
             invoice_id: Number(invoice_id),
             pdfBuffer,
             language,
-            manual: !!manual
+            manual: !!manual,
+            userId: currentUser && currentUser.id
         });
     } catch (error) {
         console.error('WhatsApp send error:', error.message);
@@ -2635,7 +2695,8 @@ authHandle('wa:retry', async (event, payload = {}) => {
             invoice_id: invoice_id ? Number(invoice_id) : undefined,
             delivery_id: delivery_id ? Number(delivery_id) : undefined,
             pdfBuffer,
-            language
+            language,
+            userId: currentUser && currentUser.id
         });
     } catch (error) {
         console.error('WhatsApp retry error:', error.message);

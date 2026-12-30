@@ -88,6 +88,7 @@ export const NAV_GROUPS = [
         items: [
             { page: 'company-ledger', label: 'Company Ledger', icon: 'BookOpen', role: 'operator' },
             { page: 'daybook', label: 'Daybook', icon: 'CalendarDays', role: 'operator' },
+            { page: 'journal-vouchers', label: 'Journal Vouchers & CoA', icon: 'BookOpen', role: 'accountant' },
             { page: 'receivable-payable', label: 'Receivable / Payable', icon: 'Scale', role: 'operator' },
             { page: 'ageing', label: 'Ageing Report', icon: 'CalendarClock', role: 'operator' },
             { page: 'farmer-payments', label: 'Farmer Payments', icon: 'Sprout', role: 'operator' },

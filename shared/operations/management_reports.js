@@ -255,6 +255,7 @@ function _expenseRows(db, from, to) {
         SELECT pm.id, pm.date, pm.amount, pm.notes, pm.mode, pm.transaction_type, pn.name AS party_name
           FROM payments pm LEFT JOIN parties pn ON pn.id = pm.party_id
          WHERE pm.date >= ? AND pm.date <= ?
+           AND COALESCE(pm.doc_status, 'issued') <> 'cancelled'
            AND pm.transaction_type IN ('actual_expense', 'advance_adjustment')`).all(from, to)) {
         push({
             date: r.date, amount: round2(r.amount), kind: 'operating',

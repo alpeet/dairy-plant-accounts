@@ -258,6 +258,7 @@ function getCompanyLedger(db, opts = {}) {
         SELECT pm.id, pm.date, pm.amount, pm.notes, pm.transaction_type, pn.name AS party_name
           FROM payments pm LEFT JOIN parties pn ON pn.id = pm.party_id
          WHERE pm.date >= ? AND pm.date <= ?
+           AND COALESCE(pm.doc_status, 'issued') <> 'cancelled'
            AND pm.transaction_type IN ('actual_expense', 'advance_adjustment')
          ORDER BY pm.date, pm.id`).all(from, to)) {
         push({
@@ -281,6 +282,7 @@ function getCompanyLedger(db, opts = {}) {
         SELECT pm.id, pm.date, pm.amount, pm.notes, pm.transaction_type, pm.type, pm.mode, pn.name AS party_name
           FROM payments pm LEFT JOIN parties pn ON pn.id = pm.party_id
          WHERE pm.date >= ? AND pm.date <= ?
+           AND COALESCE(pm.doc_status, 'issued') <> 'cancelled'
            AND pm.transaction_type IN ('advance', 'advance_returned', 'loan_given', 'loan_received', 'loan_repayment')
          ORDER BY pm.date, pm.id`).all(from, to)) {
         const tt = r.transaction_type;

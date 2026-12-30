@@ -1629,6 +1629,37 @@ function runMigrations(db) {
         console.log('Migration 48 (lab SNF calculator) skipped:', e48.message);
     }
 
+    // Migration 49: Journal Vouchers and Chart of Accounts. Additive and
+    // idempotent. Seeds the standard account codes; never rewrites a document.
+    try {
+        require('./operations/journal_vouchers').ensureJournalTables(db);
+    } catch (e49) {
+        console.log('Migration 49 (journal vouchers and chart of accounts) skipped:', e49.message);
+    }
+
+    // Migration 50: controlled purchase voucher numbers (PU-<FY>-#####) and
+    // issued-document protection for purchases. Additive and idempotent: old
+    // bills keep their bill_no and get an empty purchase_no (never renumbered).
+    try {
+        require('./operations/documents').ensureDocumentTables(db);
+        const pCols = db.prepare('PRAGMA table_info(purchases)').all().map(c => c.name);
+        if (pCols.length) {
+            if (!pCols.includes('purchase_no')) db.exec("ALTER TABLE purchases ADD COLUMN purchase_no TEXT DEFAULT ''");
+            if (!pCols.includes('doc_status')) db.exec("ALTER TABLE purchases ADD COLUMN doc_status TEXT NOT NULL DEFAULT 'issued'");
+            if (!pCols.includes('issued_at')) db.exec("ALTER TABLE purchases ADD COLUMN issued_at TEXT DEFAULT ''");
+            if (!pCols.includes('issued_by')) db.exec('ALTER TABLE purchases ADD COLUMN issued_by INTEGER DEFAULT NULL');
+            if (!pCols.includes('cancelled_at')) db.exec("ALTER TABLE purchases ADD COLUMN cancelled_at TEXT DEFAULT ''");
+            if (!pCols.includes('cancelled_by')) db.exec('ALTER TABLE purchases ADD COLUMN cancelled_by INTEGER DEFAULT NULL');
+            if (!pCols.includes('cancellation_id')) db.exec('ALTER TABLE purchases ADD COLUMN cancellation_id INTEGER DEFAULT NULL');
+            db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_purchases_purchase_no_unique
+                     ON purchases(purchase_no)
+                     WHERE purchase_no GLOB 'PU-[0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9]'`);
+            db.exec('CREATE INDEX IF NOT EXISTS idx_purchases_doc_status ON purchases(doc_status)');
+        }
+    } catch (e50) {
+        console.log('Migration 50 (purchase voucher numbering) skipped:', e50.message);
+    }
+
     // Backfill any parties that are still missing party_code (runs every startup)
     // This catches parties created by seed scripts, imports, or initial bulk inserts
     try {

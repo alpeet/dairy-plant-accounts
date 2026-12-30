@@ -23,6 +23,7 @@ const DOC_TYPES = {
     cash_receipt: { prefix: 'CR', label: 'Cash Collection Receipt', table: 'payments', numberCol: 'receipt_no', dateCol: 'date', where: "type = 'receipt'" },
     payment_voucher: { prefix: 'PV', label: 'Payment Voucher', table: 'payments', numberCol: 'receipt_no', dateCol: 'date', where: "type = 'payment'" },
     advance_receipt: { prefix: 'AV', label: 'Advance Receipt / Payment', table: 'payments', numberCol: 'receipt_no', dateCol: 'date', where: "type = 'advance'" },
+    purchase_voucher: { prefix: 'PU', label: 'Purchase Voucher', table: 'purchases', numberCol: 'purchase_no', dateCol: 'date', where: '' },
     credit_note: { prefix: 'CN', label: 'Credit Note (Sales Return)', table: 'credit_notes', numberCol: 'note_no', dateCol: 'date', where: "note_type = 'credit'" },
     debit_note: { prefix: 'DN', label: 'Debit Note (Purchase Return)', table: 'credit_notes', numberCol: 'note_no', dateCol: 'date', where: "note_type = 'debit'" }
 };

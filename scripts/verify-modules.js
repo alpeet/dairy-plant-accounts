@@ -1,10 +1,18 @@
 #!/usr/bin/env node
-// Smoke test: verify every module operation works against the target DB
-const D = require('better-sqlite3');
+// Smoke test: verify every module operation works against the target DB.
+// The source database is never opened directly: it is copied to a temp
+// folder and the copy is migrated first, so the test sees the same schema
+// as the running app and cannot touch the live database.
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const ops = require('../shared/operations');
+const { initDatabase } = require('../shared/db');
 
 const dbPath = process.argv[2] || '/Users/sushilgautam/Library/Application Support/prarambha-account-stock/data/dairy-plant.db';
-const db = new D(dbPath, { readonly: true });
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prarambha-verify-'));
+fs.copyFileSync(dbPath, path.join(tmpDir, 'dairy-plant.db'));
+const db = initDatabase(tmpDir, 'dairy-plant.db');
 
 const tests = [
     ['dashboard', () => ops.getDashboard(db)],
@@ -64,4 +72,5 @@ for (const [name, fn] of tests) {
 }
 console.log(`\n  ${pass} passed, ${fail} failed`);
 db.close();
+try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (e) { /* temp cleanup */ }
 process.exit(fail ? 1 : 0);

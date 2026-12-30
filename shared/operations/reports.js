@@ -37,7 +37,8 @@ function attachSettlement(db, sales) {
 function getSalesReport(db, { from_date, to_date, party_id, payment_mode, status } = {}) {
     let query = `SELECT s.*, p.name as party_name,
                     (SELECT COUNT(*) FROM sales_items WHERE sale_id = s.id) as item_count
-                 FROM sales s LEFT JOIN parties p ON s.party_id = p.id WHERE 1=1`;
+                 FROM sales s LEFT JOIN parties p ON s.party_id = p.id
+                 WHERE COALESCE(s.doc_status, 'issued') <> 'cancelled'`;
     const params = [];
     if (from_date) { query += " AND s.date >= ?"; params.push(from_date); }
     if (to_date) { query += " AND s.date <= ?"; params.push(to_date); }
@@ -61,7 +62,8 @@ function getSalesReport(db, { from_date, to_date, party_id, payment_mode, status
  */
 function getPurchasesReport(db, { from_date, to_date, party_id, payment_mode, status } = {}) {
     let query = `SELECT pr.*, p.name as party_name 
-                 FROM purchases pr LEFT JOIN parties p ON pr.party_id = p.id WHERE 1=1`;
+                 FROM purchases pr LEFT JOIN parties p ON pr.party_id = p.id
+                 WHERE COALESCE(pr.doc_status, 'issued') <> 'cancelled'`;
     const params = [];
     if (from_date) { query += " AND pr.date >= ?"; params.push(from_date); }
     if (to_date) { query += " AND pr.date <= ?"; params.push(to_date); }
@@ -91,14 +93,14 @@ function getDaybook(db, { from_date, to_date } = {}) {
     const sales = db.prepare(`
         SELECT s.*, p.name as party_name, 'sale' as type, s.invoice_no as ref_no
         FROM sales s LEFT JOIN parties p ON s.party_id = p.id 
-        WHERE s.date >= ? AND s.date <= ? ORDER BY s.date, s.id
+        WHERE s.date >= ? AND s.date <= ? AND COALESCE(s.doc_status, 'issued') <> 'cancelled' ORDER BY s.date, s.id
     `).all(from, to);
 
     // Get all purchases in range
     const purchases = db.prepare(`
         SELECT pr.*, p.name as party_name, 'purchase' as type, pr.bill_no as ref_no
         FROM purchases pr LEFT JOIN parties p ON pr.party_id = p.id 
-        WHERE pr.date >= ? AND pr.date <= ? ORDER BY pr.date, pr.id
+        WHERE pr.date >= ? AND pr.date <= ? AND COALESCE(pr.doc_status, 'issued') <> 'cancelled' ORDER BY pr.date, pr.id
     `).all(from, to);
 
     // Get all payments in range
@@ -106,7 +108,7 @@ function getDaybook(db, { from_date, to_date } = {}) {
         SELECT pm.*, p.name as party_name, 'payment' as type,
             CASE WHEN pm.type = 'receipt' THEN 'RECEIPT' ELSE 'PAYMENT' END as ref_no
         FROM payments pm LEFT JOIN parties p ON pm.party_id = p.id 
-        WHERE pm.date >= ? AND pm.date <= ? ORDER BY pm.date, pm.id
+        WHERE pm.date >= ? AND pm.date <= ? AND COALESCE(pm.doc_status, 'issued') <> 'cancelled' ORDER BY pm.date, pm.id
     `).all(from, to);
 
     // Build unified daybook entries with debit/credit.
@@ -430,7 +432,8 @@ function getSalesRegister(db, { from_date, to_date, party_id, status } = {}) {
                     (SELECT group_concat(si.product_name || ' (' || si.quantity || ' ' || si.unit || ')', ', ') 
                      FROM sales_items si WHERE si.sale_id = s.id) as products_summary,
                     (SELECT COUNT(*) FROM sales_items WHERE sale_id = s.id) as item_count
-                 FROM sales s LEFT JOIN parties p ON s.party_id = p.id WHERE 1=1`;
+                 FROM sales s LEFT JOIN parties p ON s.party_id = p.id
+                 WHERE COALESCE(s.doc_status, 'issued') <> 'cancelled'`;
     const params = [];
     if (from_date) { query += " AND s.date >= ?"; params.push(from_date); }
     if (to_date) { query += " AND s.date <= ?"; params.push(to_date); }
@@ -454,7 +457,8 @@ function getPurchaseRegister(db, { from_date, to_date, party_id, status } = {}) 
                     (SELECT group_concat(pi.product_name || ' (' || pi.quantity || ' ' || pi.unit || ')', ', ') 
                      FROM purchase_items pi WHERE pi.purchase_id = pr.id) as products_summary,
                     (SELECT COUNT(*) FROM purchase_items WHERE purchase_id = pr.id) as item_count
-                 FROM purchases pr LEFT JOIN parties p ON pr.party_id = p.id WHERE 1=1`;
+                 FROM purchases pr LEFT JOIN parties p ON pr.party_id = p.id
+                 WHERE COALESCE(pr.doc_status, 'issued') <> 'cancelled'`;
     const params = [];
     if (from_date) { query += " AND pr.date >= ?"; params.push(from_date); }
     if (to_date) { query += " AND pr.date <= ?"; params.push(to_date); }
@@ -528,11 +532,11 @@ function getTodaySummary(db) {
     const today = adToBS(adToday) || adToday;
 
     const todaySales = db.prepare(
-        "SELECT COALESCE(SUM(grand_total), 0) as total, COALESCE(SUM(paid_amount), 0) as paid FROM sales WHERE date = ?"
+        "SELECT COALESCE(SUM(grand_total), 0) as total, COALESCE(SUM(paid_amount), 0) as paid FROM sales WHERE date = ? AND COALESCE(doc_status, 'issued') <> 'cancelled'"
     ).get(today);
 
     const todayPurchases = db.prepare(
-        "SELECT COALESCE(SUM(grand_total), 0) as total, COALESCE(SUM(paid_amount), 0) as paid FROM purchases WHERE date = ?"
+        "SELECT COALESCE(SUM(grand_total), 0) as total, COALESCE(SUM(paid_amount), 0) as paid FROM purchases WHERE date = ? AND COALESCE(doc_status, 'issued') <> 'cancelled'"
     ).get(today);
 
     const todayPettyCash = db.prepare(
@@ -596,6 +600,7 @@ function getFarmerStatement(db, { party_id, from_date, to_date } = {}) {
     const payments = db.prepare(`
         SELECT pm.* FROM payments pm
         WHERE pm.party_id = ? AND pm.date >= ? AND pm.date <= ? AND pm.type = 'payment'
+          AND COALESCE(pm.doc_status, 'issued') <> 'cancelled'
         ORDER BY pm.date ASC, pm.id ASC
     `).all(party_id, from, to);
 

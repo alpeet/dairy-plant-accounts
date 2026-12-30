@@ -51,7 +51,7 @@ const periodLocks = require('./period_locks');
 const statutorySchema = require('./statutory_schema');
 
 const {
-    listPurchases, getPurchase, savePurchase, deletePurchase
+    listPurchases, getPurchase, savePurchase, deletePurchase, cancelPurchase
 } = require('./purchases');
 
 const {
@@ -326,7 +326,7 @@ module.exports = {
     ensureStatutorySchema: statutorySchema.ensureStatutorySchema,
 
     // Purchases
-    listPurchases, getPurchase, savePurchase, deletePurchase,
+    listPurchases, getPurchase, savePurchase, deletePurchase, cancelPurchase,
 
     // Milk Collections
     getOrCreateRawMilkProduct,
@@ -629,5 +629,9 @@ module.exports = {
     getPdcRegisterReport, getPdcDueReport, getPdcBouncedReport,
     savePdcCheque, allocatePdc, setPdcStatus, deletePdcCheque,
     ensurePdcTables, newPdcDefaults,
-    PDC_STATUSES, PDC_TYPES, PDC_TRANSITIONS, PDC_PERMISSIONS, PDC_ACTIONS
+    PDC_STATUSES, PDC_TYPES, PDC_TRANSITIONS, PDC_PERMISSIONS, PDC_ACTIONS,
+
+    // Journal Vouchers & Chart of Accounts (stored vouchers; posted ones flow
+    // into the derived General Ledger reports)
+    journalVouchers: require('./journal_vouchers')
 };

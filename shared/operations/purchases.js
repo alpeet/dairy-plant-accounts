@@ -9,6 +9,7 @@
  */
 
 const { logAudit } = require('./audit');
+const documents = require('./documents');
 const { round2, paymentStatus } = require('./accounting');
 const bsCalendar = require('../bs-calendar');
 const accountingDates = require('./accounting_dates');
@@ -21,8 +22,8 @@ function listPurchases(db, { search, from_date, to_date, party_id } = {}) {
     let query = "SELECT pr.*, p.name as party_name FROM purchases pr LEFT JOIN parties p ON pr.party_id = p.id WHERE 1=1";
     const params = [];
     if (search) {
-        query += " AND (pr.bill_no LIKE ? OR p.name LIKE ?)";
-        params.push(`%${search}%`, `%${search}%`);
+        query += " AND (pr.bill_no LIKE ? OR pr.purchase_no LIKE ? OR p.name LIKE ?)";
+        params.push(`%${search}%`, `%${search}%`, `%${search}%`);
     }
     if (from_date) { query += " AND pr.date >= ?"; params.push(from_date); }
     if (to_date) { query += " AND pr.date <= ?"; params.push(to_date); }
@@ -45,6 +46,32 @@ function getPurchase(db, id) {
     // form must save back, so opening an old bill never rewrites history.
     const items = withDisplayUnits(db.prepare("SELECT * FROM purchase_items WHERE purchase_id = ?").all(id));
     return { ...purchase, items };
+}
+
+/**
+ * Decide the purchase voucher number for a save. New purchases always get the
+ * next controlled PU-<FY>-##### number from the server; an existing voucher
+ * keeps its number, and a cancelled voucher is read-only.
+ * @private
+ */
+function _resolvePurchaseNo(db, requested, date, id) {
+    const wanted = String(requested == null ? '' : requested).trim();
+    if (id) {
+        const current = db.prepare('SELECT * FROM purchases WHERE id = ?').get(id);
+        if (!current) throw new Error('Purchase not found');
+        if (current.doc_status === 'cancelled') {
+            throw new Error('A cancelled purchase voucher is read-only and cannot be changed');
+        }
+        const existingNo = String(current.purchase_no || '').trim();
+        if (wanted && wanted.toUpperCase() !== 'AUTO' && wanted !== existingNo) {
+            throw new Error(`Issued purchase voucher number ${existingNo || '(legacy)'} cannot be changed`);
+        }
+        return existingNo;
+    }
+    if (wanted && wanted.toUpperCase() !== 'AUTO') {
+        throw new Error('Purchase voucher numbers are assigned by the system and cannot be typed manually');
+    }
+    return documents.takeDocumentNo(db, 'purchase_voucher', date);
 }
 
 /**
@@ -71,7 +98,7 @@ function savePurchase(db, purchaseData) {
         if (prevPurchase) periodLocks.assertPeriodOpen(db, [prevPurchase.date, prevPurchase.accounting_date], 'Purchase correction');
     }
     const trx = db.transaction(() => {
-        const { id, bill_no, party_id, items: rawItems, subtotal: _subtotal, discount: _discount, tax: _tax,
+        const { id, bill_no, purchase_no: _purchaseNo, party_id, items: rawItems, subtotal: _subtotal, discount: _discount, tax: _tax,
                 transport_charges: _transport, extra_charges: _extra, grand_total: _grandTotal, paid_amount: _paidAmount,
                 payment_mode, status, notes } = purchaseData;
         // SECURITY: derive every money value on the server. Client totals and
@@ -122,10 +149,12 @@ function savePurchase(db, purchaseData) {
         }
         const derivedStatus = paymentStatus(paid_amount, grand_total);
         const { date, accounting_date } = dates;
+        const purchase_no = _resolvePurchaseNo(db, _purchaseNo, date, id);
 
         if (id) {
             // ── Revert old purchase ──
             const oldPurchase = db.prepare("SELECT * FROM purchases WHERE id = ?").get(id);
+            if (!oldPurchase) throw new Error('Purchase not found');
             const oldItems = db.prepare("SELECT * FROM purchase_items WHERE purchase_id = ?").all(id);
 
             // Reverse stock for old items (subtract what was added)
@@ -177,14 +206,14 @@ function savePurchase(db, purchaseData) {
             ).run(party_id, date, accounting_date, id, `Purchase Bill ${bill_no}`, grand_total, outstanding);
 
             logAudit(db, 'purchases', id, 'update', oldPurchase, purchaseData, purchaseData.created_by);
-            return { id };
+            return { id, purchase_no: oldPurchase.purchase_no || '' };
         } else {
             // ── New purchase ──
             const result = db.prepare(
-                "INSERT INTO purchases (bill_no, date, accounting_date, accounting_date_source, party_id, subtotal, discount, tax, transport_charges, extra_charges, grand_total, paid_amount, payment_mode, status, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-            ).run(bill_no, date, accounting_date, dates.source, party_id, subtotal, discount, tax,
+                "INSERT INTO purchases (bill_no, purchase_no, date, accounting_date, accounting_date_source, party_id, subtotal, discount, tax, transport_charges, extra_charges, grand_total, paid_amount, payment_mode, status, notes, doc_status, issued_at, issued_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'issued', datetime('now','localtime'), ?)"
+            ).run(bill_no, purchase_no, date, accounting_date, dates.source, party_id, subtotal, discount, tax,
                   transport_charges || 0, extra_charges || 0,
-                  grand_total, paid_amount, payment_mode, derivedStatus, notes);
+                  grand_total, paid_amount, payment_mode, derivedStatus, notes, purchaseData.created_by || null);
             const purchaseId = result.lastInsertRowid;
 
             for (const item of items) {
@@ -207,20 +236,28 @@ function savePurchase(db, purchaseData) {
                 "INSERT INTO ledger_entries (party_id, date, accounting_date, reference_type, reference_id, description, credit, debit, balance) VALUES (?, ?, ?, 'purchase', ?, ?, ?, 0, ?)"
             ).run(party_id, date, accounting_date, purchaseId, `Purchase Bill ${bill_no}`, grand_total, outstanding);
 
-            logAudit(db, 'purchases', purchaseId, 'create', null, purchaseData, purchaseData.created_by);
-            return { id: purchaseId };
+            logAudit(db, 'purchases', purchaseId, 'create', null, { ...purchaseData, purchase_no }, purchaseData.created_by);
+            return { id: purchaseId, purchase_no };
         }
     });
     return trx();
 }
 
 /**
- * Delete a purchase with stock reversal and ledger cleanup.
+ * Cancel an issued purchase voucher. The row, its lines and its controlled
+ * number stay in the register with doc_status = 'cancelled'. Stock and ledger
+ * effects are reversed and a cancellation record (reason, user, time) is written.
  */
-function deletePurchase(db, id, changedBy = null) {
+function cancelPurchase(db, id, options = {}) {
+    const reasonCode = options.reason_code || options.reasonCode || '';
+    const reasonText = options.reason_text || options.reasonText || '';
+    const changedBy = options.changedBy || options.changed_by || null;
     const trx = db.transaction(() => {
         const purchase = db.prepare("SELECT * FROM purchases WHERE id = ?").get(id);
-        if (purchase) require('./period_locks').assertPeriodOpen(db, [purchase.date, purchase.accounting_date], 'Purchase delete');
+        if (!purchase) throw new Error('Purchase not found');
+        const docNo = purchase.purchase_no || purchase.bill_no || '';
+        if (purchase.doc_status === 'cancelled') throw new Error(`Purchase voucher ${docNo} is already cancelled`);
+        require('./period_locks').assertPeriodOpen(db, [purchase.date, purchase.accounting_date], 'Purchase cancellation');
         const items = db.prepare("SELECT * FROM purchase_items WHERE purchase_id = ?").all(id);
 
         // Reverse stock (subtract what was added)
@@ -232,17 +269,38 @@ function deletePurchase(db, id, changedBy = null) {
             const stockQty = item.stock_quantity != null ? Number(item.stock_quantity) : Number(item.quantity) || 0;
             const newBalance = currentBal - stockQty;
             db.prepare(
-                "INSERT INTO stock_movements (product_id, date, type, outward_qty, balance_after, rate, notes, reference_type, reference_id) VALUES (?, ?, 'purchase', ?, ?, ?, 'Deleted Purchase ' || ?, 'purchase', ?)"
-            ).run(item.product_id, purchase.date, stockQty, newBalance, item.rate, purchase.bill_no, id);
+                "INSERT INTO stock_movements (product_id, date, type, outward_qty, balance_after, rate, notes, reference_type, reference_id) VALUES (?, ?, 'purchase', ?, ?, ?, 'Cancelled Purchase ' || ?, 'purchase', ?)"
+            ).run(item.product_id, purchase.date, stockQty, newBalance, item.rate, docNo, id);
         }
 
-        // Remove ledger and purchase
+        // Reverse the supplier ledger effect; the voucher row and number stay.
         db.prepare("DELETE FROM ledger_entries WHERE reference_type = 'purchase' AND reference_id = ?").run(id);
-        db.prepare("DELETE FROM purchases WHERE id = ?").run(id);
-        logAudit(db, 'purchases', id, 'delete', purchase, null, changedBy);
-        return { deleted: true };
+
+        const cancel = documents.recordCancellation(db, {
+            docType: 'purchase_voucher', docId: id, docNo, date: purchase.date,
+            reasonCode, reasonText, cancelledBy: changedBy, approvedBy: options.approved_by || null,
+            reversalRef: `Stock/ledger reversed for purchase ${docNo}`, adjustmentStatus: 'reversed'
+        });
+
+        db.prepare("UPDATE purchases SET doc_status = 'cancelled', cancelled_at = datetime('now','localtime'), cancelled_by = ?, cancellation_id = ?, updated_at = datetime('now','localtime') WHERE id = ?")
+            .run(changedBy, cancel.id, id);
+        logAudit(db, 'purchases', id, 'update', purchase, { ...purchase, doc_status: 'cancelled', cancellation_id: cancel.id, reason_code: cancel.reason.code, reason_text: cancel.reason.text }, changedBy);
+        logAudit(db, 'document_cancellations', cancel.id, 'create', null, { doc_type: 'purchase_voucher', doc_id: id, doc_no: docNo, reason_code: cancel.reason.code, reason_text: cancel.reason.text }, changedBy);
+        return { cancelled: true, id, purchase_no: purchase.purchase_no || '', cancellation_id: cancel.id };
     });
     return trx();
 }
 
-module.exports = { listPurchases, getPurchase, savePurchase, deletePurchase };
+/**
+ * Old delete endpoint. Issued purchase vouchers are never physically deleted:
+ * this is a controlled cancellation and therefore requires a reason.
+ */
+function deletePurchase(db, id, changedBy = null, reason = null) {
+    const opts = (reason && typeof reason === 'object') ? { ...reason, changedBy } : { reason_code: reason, changedBy };
+    if (!opts.reason_code && !opts.reasonCode) {
+        throw new Error('Issued purchase vouchers cannot be deleted. Use Cancel with a documented reason.');
+    }
+    return cancelPurchase(db, id, opts);
+}
+
+module.exports = { listPurchases, getPurchase, savePurchase, deletePurchase, cancelPurchase };

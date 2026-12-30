@@ -480,7 +480,8 @@ function getSaleSettlements(db, opts = {}) {
     const { from, to } = periodBounds(opts);
 
     let saleSql = `SELECT id, invoice_no, date, party_id, grand_total, paid_amount, status, payment_mode
-                     FROM sales WHERE ${RANGE}`;
+                     FROM sales WHERE ${RANGE}
+                       AND COALESCE(doc_status, 'issued') <> 'cancelled'`;
     const saleParams = [from, to];
     const partyFilter = opts.party_ids && opts.party_ids.length
         ? opts.party_ids
@@ -502,7 +503,8 @@ function getSaleSettlements(db, opts = {}) {
     let receiptSql = `
         SELECT id, party_id, date, amount, type, mode, reference_type, reference_id
           FROM payments
-         WHERE type = 'receipt' AND party_id IS NOT NULL`;
+         WHERE type = 'receipt' AND party_id IS NOT NULL
+           AND COALESCE(doc_status, 'issued') <> 'cancelled'`;
     if (partyFilter) receiptSql += ` AND party_id IN (${partyFilter.map(() => '?').join(',')})`;
     receiptSql += ' ORDER BY party_id, date, id';
     const receipts = db.prepare(receiptSql).all(...(partyFilter || []));
@@ -630,13 +632,15 @@ function getCashBankPosition(db, opts = {}) {
         `SELECT COALESCE(SUM(s.paid_amount), 0) as total, COUNT(*) as count
            FROM sales s
           WHERE s.${RANGE} AND LOWER(s.payment_mode) = 'cash'
+            AND COALESCE(s.doc_status, 'issued') <> 'cancelled'
             AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.reference_type = 'sale' AND p.reference_id = s.id)`
     ).get(...p);
 
     const cashReceipts = db.prepare(
         `SELECT COALESCE(SUM(amount), 0) as total, COUNT(*) as count
            FROM payments
-          WHERE ${RANGE} AND type = 'receipt' AND LOWER(COALESCE(mode,'cash')) = 'cash'`
+          WHERE ${RANGE} AND type = 'receipt' AND LOWER(COALESCE(mode,'cash')) = 'cash'
+            AND COALESCE(doc_status, 'issued') <> 'cancelled'`
     ).get(...p);
 
     // ── Cash: money out ──
@@ -646,6 +650,7 @@ function getCashBankPosition(db, opts = {}) {
         `SELECT COALESCE(SUM(amount), 0) as total, COUNT(*) as count
            FROM payments
           WHERE ${RANGE} AND type IN ('payment', 'advance') AND LOWER(COALESCE(mode,'cash')) = 'cash'
+            AND COALESCE(doc_status, 'issued') <> 'cancelled'
             AND COALESCE(transaction_type, '') <> 'advance_adjustment'`
     ).get(...p);
 
@@ -704,12 +709,14 @@ function getCashBankPosition(db, opts = {}) {
     const bankReceiptsDoc = db.prepare(
         `SELECT COALESCE(SUM(amount), 0) as total, COUNT(*) as count
            FROM payments
-          WHERE ${RANGE} AND type = 'receipt' AND LOWER(COALESCE(mode,'cash')) IN ${NON_CASH_MODES}`
+          WHERE ${RANGE} AND type = 'receipt' AND LOWER(COALESCE(mode,'cash')) IN ${NON_CASH_MODES}
+            AND COALESCE(doc_status, 'issued') <> 'cancelled'`
     ).get(...p);
     const bankPaymentsDoc = db.prepare(
         `SELECT COALESCE(SUM(amount), 0) as total, COUNT(*) as count
            FROM payments
           WHERE ${RANGE} AND type IN ('payment', 'advance') AND LOWER(COALESCE(mode,'cash')) IN ${NON_CASH_MODES}
+            AND COALESCE(doc_status, 'issued') <> 'cancelled'
             AND COALESCE(transaction_type, '') <> 'advance_adjustment'`
     ).get(...p);
 
@@ -722,11 +729,13 @@ function getCashBankPosition(db, opts = {}) {
     const bankRowIds = new Set(bankRows.map(r => r.id));
     const docReceipts = db.prepare(
         `SELECT id, date, amount, mode, reference_type, reference_id, bank_txn_id FROM payments
-          WHERE ${RANGE} AND type = 'receipt' AND LOWER(COALESCE(mode,'cash')) IN ${NON_CASH_MODES}`
+          WHERE ${RANGE} AND type = 'receipt' AND LOWER(COALESCE(mode,'cash')) IN ${NON_CASH_MODES}
+            AND COALESCE(doc_status, 'issued') <> 'cancelled'`
     ).all(...p);
     const docPayments = db.prepare(
         `SELECT id, date, amount, mode, reference_type, reference_id, bank_txn_id FROM payments
           WHERE ${RANGE} AND type IN ('payment', 'advance') AND LOWER(COALESCE(mode,'cash')) IN ${NON_CASH_MODES}
+            AND COALESCE(doc_status, 'issued') <> 'cancelled'
             AND COALESCE(transaction_type, '') <> 'advance_adjustment'`
     ).all(...p);
     const dupReceipts = docReceipts.filter(r =>
@@ -919,6 +928,7 @@ function getExpenseSummary(db, opts = {}) {
     const typedExpenses = db.prepare(`
         SELECT COALESCE(SUM(amount), 0) as total, COUNT(*) as count FROM payments
         WHERE date >= ? AND date <= ? AND transaction_type IN ('actual_expense', 'advance_adjustment')
+          AND COALESCE(doc_status, 'issued') <> 'cancelled'
     `).get(...p);
 
     // ── Rent, as a subset of the buckets above ──
@@ -941,6 +951,7 @@ function getExpenseSummary(db, opts = {}) {
     const rentTyped = db.prepare(
         `SELECT COALESCE(SUM(amount), 0) as total, COUNT(*) as count FROM payments
           WHERE date >= ? AND date <= ?
+            AND COALESCE(doc_status, 'issued') <> 'cancelled'
             AND transaction_type IN ('actual_expense', 'advance_adjustment')
             AND ${rentExpenseSql("COALESCE(notes, '')")}`
     ).get(...p);
@@ -1026,6 +1037,7 @@ const PETTY_SETTLEMENT_SQL = `(
           JOIN parties p ON p.id = pm.party_id
          WHERE pm.date = petty_cash.date
            AND pm.type = 'payment'
+           AND COALESCE(pm.doc_status, 'issued') <> 'cancelled'
            AND ABS(pm.amount - petty_cash.amount) < 0.005
            AND UPPER(TRIM(p.name)) = UPPER(TRIM(COALESCE(petty_cash.paid_to, '')))
     )
@@ -1097,7 +1109,8 @@ function getReconciliation(db, opts = {}) {
     const { from, to } = periodBounds(opts);
 
     const salesTotals = db.prepare(
-        `SELECT COALESCE(SUM(grand_total), 0) as total, COUNT(*) as count FROM sales WHERE ${RANGE}`
+        `SELECT COALESCE(SUM(grand_total), 0) as total, COUNT(*) as count FROM sales WHERE ${RANGE}
+           AND COALESCE(doc_status, 'issued') <> 'cancelled'`
     ).get(from, to);
 
     const settlement = getSaleSettlements(db, { from_date: from, to_date: to });
@@ -1107,7 +1120,8 @@ function getReconciliation(db, opts = {}) {
 
     const receiptsTotal = db.prepare(
         `SELECT COALESCE(SUM(amount), 0) as total, COUNT(*) as count FROM payments
-          WHERE ${RANGE} AND type = 'receipt'`
+          WHERE ${RANGE} AND type = 'receipt'
+            AND COALESCE(doc_status, 'issued') <> 'cancelled'`
     ).get(from, to);
 
     // Ledger-based party balances (the app's own convention, unchanged).

@@ -71,18 +71,18 @@ async function renderPurchases() {
                             ? '<tr><td colspan="9" style="text-align:center;padding:30px;color:var(--text-light)">No purchases found.</td></tr>'
                             : purchases.map(p => `
                                 <tr>
-                                    <td><strong>${escapeHtml(p.bill_no)}</strong></td>
+                                    <td><strong>${escapeHtml(p.purchase_no || '—')}</strong><br><span style="font-size:11px;color:var(--text-light)">Bill: ${escapeHtml(p.bill_no)}</span></td>
                                     <td>${formatDate(p.date)}</td>
                                     <td>${escapeHtml(p.party_name)}</td>
                                     <td class="text-right">${formatCurrency(p.subtotal)}</td>
                                     <td class="text-right">${formatCurrency((p.transport_charges || 0) + (p.extra_charges || 0))}</td>
                                     <td class="text-right">${formatCurrency(p.grand_total)}</td>
                                     <td class="text-right">${formatCurrency(p.paid_amount)}</td>
-                                    <td>${statusBadge(p.status)}</td>
+                                    <td>${p.doc_status === 'cancelled' ? '<span class="badge badge-danger">Cancelled</span><br>' : ''}${statusBadge(p.status)}</td>
                                     <td class="actions">
                                         <button class="btn btn-info btn-sm" onclick="viewPurchaseDetail(${p.id})" title="View">👁</button>
-                                        <button class="btn btn-primary btn-sm" onclick="editPurchase(${p.id})" title="Edit">✏️</button>
-                                        <button class="btn btn-danger btn-sm" onclick="deletePurchase(${p.id})" title="Delete">🗑</button>
+                                        ${p.doc_status === 'cancelled' ? '' : `<button class="btn btn-primary btn-sm" onclick="editPurchase(${p.id})" title="Edit">✏️</button>
+                                        <button class="btn btn-danger btn-sm" onclick="deletePurchase(${p.id})" title="Cancel voucher">🚫</button>`}
                                     </td>
                                 </tr>
                             `).join('')
@@ -494,7 +494,7 @@ async function viewPurchaseDetail(id) {
 
     showModal(`
         <div class="modal-header">
-            <h2>Purchase Bill #${escapeHtml(p.bill_no)}</h2>
+            <h2>Purchase Voucher #${escapeHtml(p.purchase_no || '—')} <span style="font-size:13px;font-weight:400">(Bill ${escapeHtml(p.bill_no)})</span></h2>
             <button class="close-btn" onclick="closeModal()">&times;</button>
         </div>
         <div class="modal-body">
@@ -503,9 +503,11 @@ async function viewPurchaseDetail(id) {
             </div>
             <div class="form-row">
                 <div>
-                    <p><strong>Bill No:</strong> ${escapeHtml(p.bill_no)}</p>
+                    <p><strong>Voucher No:</strong> ${escapeHtml(p.purchase_no || '—')}</p>
+                    <p><strong>Voucher No:</strong> ${escapeHtml(p.purchase_no || '—')}</p>
+                <p><strong>Bill No:</strong> ${escapeHtml(p.bill_no)}</p>
                     <p><strong>Date:</strong> ${formatDate(p.date)}</p>
-                    <p><strong>Status:</strong> ${statusBadge(p.status)}</p>
+                    <p><strong>Status:</strong> ${p.doc_status === 'cancelled' ? '<span class="badge badge-danger">Cancelled</span> ' : ''}${statusBadge(p.status)}</p>
                 </div>
                 <div>
                     <p><strong>Supplier:</strong> ${escapeHtml(p.party_name)}</p>
@@ -562,18 +564,21 @@ async function editPurchase(id) { showPurchaseForm(id); }
 async function deletePurchase(id) {
     const result = await window.api.getPurchase(id);
     if (!result.success || !result.data) return;
+    const p = result.data;
+    const docNo = p.purchase_no || p.bill_no || ('#' + p.id);
 
-    const confirmed = await confirmAction(
-        `Delete bill ${result.data.bill_no}?`,
-        'This will reverse all stock and ledger entries.',
-        'Yes, Delete'
+    const reason = await askCancellationReason(
+        `Cancel purchase voucher ${docNo}?`,
+        'The voucher and its number stay in the register as Cancelled. Stock and supplier ledger effects are reversed.'
     );
+    if (!reason) return;
 
-    if (!confirmed) return;
-
-    const delResult = await window.api.deletePurchase(id);
+    const payload = { id, ...reason };
+    const delResult = window.api.cancelPurchase
+        ? await window.api.cancelPurchase(payload)
+        : await window.api.deletePurchase(payload);
     if (delResult.success) {
-        showToast('Purchase deleted successfully');
+        showToast('Purchase voucher cancelled');
         renderPurchases();
     } else {
         showToast(`Error: ${delResult.error}`, 'error');
@@ -597,6 +602,7 @@ async function printPurchase(id) {
         </div>
         <div style="display:flex;justify-content:space-between;margin:10px 0">
             <div>
+                <p><strong>Voucher No:</strong> ${escapeHtml(p.purchase_no || '—')}</p>
                 <p><strong>Bill No:</strong> ${escapeHtml(p.bill_no)}</p>
                 <p><strong>Date:</strong> ${formatDate(p.date)}</p>
             </div>

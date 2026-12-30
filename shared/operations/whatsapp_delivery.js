@@ -20,6 +20,7 @@
 
 const { getSettings } = require('./settings');
 const wa = require('./whatsapp');
+const documents = require('./documents');
 
 const NOTIFICATION_TYPE = 'invoice';
 
@@ -249,6 +250,15 @@ async function sendInvoice(db, opts = {}) {
               WHERE id = ?`
         ).run(sent.wamid, delivery.id);
         logAttempt(db, delivery.id, attemptNo, { outcome: 'accepted', httpStatus: sent.httpStatus, wamid: sent.wamid });
+
+        // The invoice PDF was generated and shared: record it in the same
+        // ORIGINAL / COPY OF ORIGINAL print log as a print or PDF export.
+        try {
+            documents.logDocumentPrint(db, {
+                docType: 'sales_invoice', docId: invoiceId, docNo: sale.invoice_no || '',
+                userId: opts.userId || null, outputKind: 'whatsapp'
+            });
+        } catch (e) { /* a print-log failure must never undo a sent invoice */ }
 
         return {
             success: true,

@@ -148,6 +148,7 @@ function getSalesRevenue(db, from, to) {
     const invoices = db.prepare(`
         SELECT invoice_no, date, grand_total FROM sales
         WHERE date >= ? AND date <= ?
+          AND COALESCE(doc_status, 'issued') <> 'cancelled'
     `).all(from, to);
 
     let revenue = 0, opening = 0, count = 0, openingCount = 0;
@@ -179,6 +180,7 @@ function getIncomeHeads(db, from, to) {
         SELECT si.product_name, COUNT(*) AS n, COALESCE(SUM(si.amount), 0) AS total
         FROM sales_items si JOIN sales s ON s.id = si.sale_id
         WHERE s.date >= ? AND s.date <= ? AND UPPER(COALESCE(s.invoice_no,'')) NOT LIKE 'OPN-%'
+          AND COALESCE(s.doc_status, 'issued') <> 'cancelled'
         GROUP BY si.product_name
     `).all(from, to);
     for (const r of items) {
@@ -212,6 +214,7 @@ function getIncomeHeads(db, from, to) {
         SELECT COUNT(*) AS n, COALESCE(SUM(amount), 0) AS total
         FROM payments
         WHERE ${pAcct} >= ? AND ${pAcct} <= ? AND transaction_type IN ('interest_income', 'other_income')
+          AND COALESCE(doc_status, 'issued') <> 'cancelled'
     `).get(from, to);
     if (Number(typedIncome.total) !== 0) {
         addHead(map, 'Other Income', typedIncome.total, typedIncome.n);
@@ -318,6 +321,7 @@ function getExpenseHeads(db, from, to) {
         SELECT COUNT(*) AS n, COALESCE(SUM(amount), 0) AS total
         FROM payments
         WHERE ${pAcct} >= ? AND ${pAcct} <= ? AND transaction_type IN ('actual_expense', 'advance_adjustment')
+          AND COALESCE(doc_status, 'issued') <> 'cancelled'
           AND NOT (COALESCE(reference_type, '') = 'purchase')
     `).get(from, to);
     if (typed.n) addHead(map, 'Other Operating Expenses', typed.total, typed.n);
