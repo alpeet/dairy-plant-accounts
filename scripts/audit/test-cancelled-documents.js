@@ -17,6 +17,7 @@ const os = require('os');
 const path = require('path');
 const { initDatabase } = require('../../shared/db');
 const ops = require('../../shared/operations');
+const auth = require('../../shared/auth');
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'prarambha-cancel-'));
 const db = initDatabase(TMP, 'test.db');
@@ -39,8 +40,8 @@ try {
     const supplierId = db.prepare("SELECT id FROM parties WHERE name='Test Supplier'").get().id;
     db.prepare("INSERT INTO products (name, unit, rate, opening_stock) VALUES ('Test Ghee', 'kg', 100, 100)").run();
     const productId = db.prepare("SELECT id FROM products WHERE name='Test Ghee'").get().id;
-    db.prepare("INSERT INTO users (username, password_hash, role) VALUES ('admin1', 'x', 'admin')").run();
-    db.prepare("INSERT INTO users (username, password_hash, role) VALUES ('approver1', 'x', 'accountant')").run();
+    db.prepare("INSERT INTO users (username, password_hash, role) VALUES ('admin1', ?, 'admin')").run(auth.hashPassword('adminpass'));
+    db.prepare("INSERT INTO users (username, password_hash, role) VALUES ('approver1', ?, 'accountant')").run(auth.hashPassword('approverpass'));
     db.prepare("INSERT INTO users (username, password_hash, role) VALUES ('op1', 'x', 'operator')").run();
     const adminId = db.prepare("SELECT id FROM users WHERE username='admin1'").get().id;
     const approverId = db.prepare("SELECT id FROM users WHERE username='approver1'").get().id;
@@ -169,6 +170,28 @@ try {
     check('second user approval succeeds', cancelRow.cancelled === true);
     const rec = ops.listCancellations(db, { doc_type: 'sales_invoice', doc_id: sNew.id })[0];
     check('cancellation stores maker and approver separately', rec && rec.cancelled_by === adminId && rec.approved_by === approverId, rec);
+
+    console.log('\n7b. Approver username and password path');
+    const sCred = ops.saveSale(db, sale());
+    expectThrow('wrong approver password is refused',
+        () => ops.cancelSale(db, sCred.id, { reason_code: 'customer_cancelled', reason_text: 'x', changedBy: adminId, approver_username: 'approver1', approver_password: 'wrong-password' }));
+    expectThrow('missing approver password is refused',
+        () => ops.cancelSale(db, sCred.id, { reason_code: 'customer_cancelled', reason_text: 'x', changedBy: adminId, approver_username: 'approver1' }));
+    expectThrow('unknown approver username is refused',
+        () => ops.cancelSale(db, sCred.id, { reason_code: 'customer_cancelled', reason_text: 'x', changedBy: adminId, approver_username: 'nobody', approver_password: 'approverpass' }));
+    expectThrow('maker cannot approve with own username and password',
+        () => ops.cancelSale(db, sCred.id, { reason_code: 'customer_cancelled', reason_text: 'x', changedBy: adminId, approver_username: 'admin1', approver_password: 'adminpass' }));
+    const sCredRow = db.prepare('SELECT doc_status FROM sales WHERE id = ?').get(sCred.id);
+    check('refused credential approvals left the invoice issued', sCredRow && sCredRow.doc_status === 'issued', sCredRow);
+    const credCancel = ops.cancelSale(db, sCred.id, { reason_code: 'customer_cancelled', reason_text: 'x', changedBy: adminId, approver_username: 'approver1', approver_password: 'approverpass' });
+    check('correct approver username and password cancels the invoice', credCancel.cancelled === true, credCancel);
+    const credRec = ops.listCancellations(db, { doc_type: 'sales_invoice', doc_id: sCred.id })[0];
+    check('credential approval records the approver id', credRec && credRec.approved_by === approverId && credRec.cancelled_by === adminId, credRec);
+    const pCred = ops.savePayment(db, { party_id: customerId, date: '2083-04-12', type: 'receipt', amount: 30, mode: 'cash', created_by: adminId });
+    expectThrow('payment cancellation with wrong approver password is refused',
+        () => ops.cancelPayment(db, pCred.id, { reason_code: 'incorrect_quantity_rate', reason_text: 'Wrong amount', changedBy: adminId, approver_username: 'approver1', approver_password: 'bad' }));
+    const pCredCancel = ops.cancelPayment(db, pCred.id, { reason_code: 'incorrect_quantity_rate', reason_text: 'Wrong amount', changedBy: adminId, approver_username: 'approver1', approver_password: 'approverpass' });
+    check('payment cancellation accepts approver username and password', pCredCancel.cancelled === true, pCredCancel);
 
     console.log('\n8. PAN/VAT format, Rs 50,000 cash warning, salary TDS/SSF');
     expectThrow('invalid PAN is rejected', () => ops.saveParty(db, { name: 'Bad PAN', type: 'customer', pan_vat: '12345' }));

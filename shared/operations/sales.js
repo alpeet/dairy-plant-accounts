@@ -544,6 +544,8 @@ function cancelSale(db, id, options = {}) {
  * controlled cancellation and therefore requires a reason.
  */
 function deleteSale(db, id, changedBy = null, reason = null) {
+    const existing = db.prepare('SELECT date FROM sales WHERE id = ?').get(id);
+    if (existing) require('./period_locks').assertPeriodOpen(db, [existing.date], 'Sale cancellation');
     const opts = (reason && typeof reason === 'object') ? { ...reason, changedBy } : { reason_code: reason, changedBy };
     if (!opts.reason_code) {
         throw new Error('Issued invoices cannot be deleted. Use Cancel with a documented reason.');

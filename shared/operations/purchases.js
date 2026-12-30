@@ -311,6 +311,8 @@ function cancelPurchase(db, id, options = {}) {
  * this is a controlled cancellation and therefore requires a reason.
  */
 function deletePurchase(db, id, changedBy = null, reason = null) {
+    const existing = db.prepare('SELECT date, accounting_date FROM purchases WHERE id = ?').get(id);
+    if (existing) require('./period_locks').assertPeriodOpen(db, [existing.date, existing.accounting_date], 'Purchase cancellation');
     const opts = (reason && typeof reason === 'object') ? { ...reason, changedBy } : { reason_code: reason, changedBy };
     if (!opts.reason_code && !opts.reasonCode) {
         throw new Error('Issued purchase vouchers cannot be deleted. Use Cancel with a documented reason.');

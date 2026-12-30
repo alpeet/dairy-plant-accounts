@@ -423,6 +423,8 @@ function cancelPayment(db, id, options = {}) {
  * this is a controlled cancellation and requires a reason.
  */
 function deletePayment(db, id, options = {}) {
+    const existing = db.prepare('SELECT date, accounting_date FROM payments WHERE id = ?').get(id);
+    if (existing) require('./period_locks').assertPeriodOpen(db, [existing.date, existing.accounting_date], 'Receipt / payment cancellation');
     const opts = (options && typeof options === 'object') ? options : { reason_code: options };
     if (!opts.reason_code && !opts.reasonCode) {
         throw new Error('Issued receipts and payments cannot be deleted. Use Cancel with a documented reason.');
