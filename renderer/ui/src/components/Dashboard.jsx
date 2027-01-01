@@ -3,10 +3,12 @@ import { motion, useReducedMotion } from 'motion/react';
 import {
     ShoppingCart, Package, Users, TrendingUp, Wallet, Landmark, Scale,
     Boxes, AlertTriangle, ArrowRight, RefreshCw, Search, X, Milk,
-    ReceiptText, Banknote, CircleDollarSign
+    ReceiptText, Banknote, CircleDollarSign, FlaskConical, Bell, CheckCircle2
 } from 'lucide-react';
 import KpiCard from './KpiCard';
+import CountUp from './CountUp';
 import RevenueChart from './RevenueChart';
+import MilkTrendChart from './MilkTrendChart';
 import ExpenseDonut from './ExpenseDonut';
 import { money, num } from '../format';
 
@@ -278,28 +280,158 @@ function QuickSearch() {
     );
 }
 
-function TodayStrip({ d, milk, today }) {
-    const milkLiters = milk && milk.todayTotal ? milk.todayTotal.total_liters : 0;
-    const stats = [
-        { label: 'Milk today', value: `${num(milkLiters, 1)} L`, icon: Milk, page: 'milk', tone: 'sky' },
-        { label: 'Cash received', value: money(d.todaySales ? d.todaySales.paid : 0), icon: Banknote, page: 'cash-collection', tone: 'emerald' },
-        { label: 'Purchases today', value: money(d.todayPurchases ? d.todayPurchases.total : 0), icon: Package, page: 'purchases', tone: 'indigo' },
-        { label: 'Expenses today', value: money(today && today.todayExpenses ? today.todayExpenses.total : (d.cashPosition ? d.cashPosition.expenses : 0)), icon: ReceiptText, page: 'expenses', tone: 'amber' }
-    ];
+function DeltaNote({ cur, prev }) {
+    const c = Number(cur);
+    const p = Number(prev);
+    if (!Number.isFinite(c) || !Number.isFinite(p) || p === 0) return null;
+    const d = ((c - p) / Math.abs(p)) * 100;
     return (
-        <div className="today-strip">
-            {stats.map((s) => {
-                const Icon = s.icon;
-                return (
-                    <button type="button" key={s.label} className={`today-item tone-${s.tone}`} onClick={() => go(s.page)}>
-                        <span className="today-ico"><Icon size={15} strokeWidth={1.9} /></span>
-                        <span className="today-text">
-                            <span className="today-label">{s.label}</span>
-                            <span className="today-value">{s.value}</span>
-                        </span>
-                    </button>
-                );
-            })}
+        <span className={`pulse-delta ${d > 0.05 ? 'up' : d < -0.05 ? 'down' : 'flat'}`}>
+            {d > 0 ? '+' : d < 0 ? '−' : ''}{Math.abs(d).toFixed(1)}% vs yesterday
+        </span>
+    );
+}
+
+function DailyPulse({ d, milk, a, monthLabel }) {
+    const reduce = useReducedMotion();
+    const totals = a.totals || {};
+    const cashBank = a.cash_bank || null;
+    const ps = d.profitSnapshot || {};
+    const today = (milk && milk.todayTotal) || {};
+    const yesterday = (milk && milk.yesterdayTotal) || {};
+    const qToday = (milk && milk.quality && milk.quality.today) || {};
+    const qYesterday = (milk && milk.quality && milk.quality.yesterday) || {};
+    const litersOf = (rows, key, value) => {
+        const row = (rows || []).find((r) => String(r[key]).toLowerCase() === value);
+        return row ? Number(row.liters) || 0 : 0;
+    };
+    const cow = litersOf(milk && milk.typeBreakdown, 'milk_type', 'cow');
+    const buffalo = litersOf(milk && milk.typeBreakdown, 'milk_type', 'buffalo');
+    const morning = litersOf(milk && milk.shiftBreakdown, 'shift', 'morning');
+    const evening = litersOf(milk && milk.shiftBreakdown, 'shift', 'evening');
+
+    const alerts = [...(d.alerts || [])];
+    if (milk && Number(milk.pendingDue) > 0.005) {
+        alerts.push({ key: 'milk_due', text: 'Milk payments pending', amount: milk.pendingDue, page: 'milk', tone: 'amber' });
+    }
+
+    const cash = cashBank ? Number(cashBank.cash) || 0 : null;
+    const bank = cashBank ? Number(cashBank.bank) || 0 : null;
+    const profitToday = Number(ps.net_profit) || 0;
+    const todaySales = d.todaySales ? Number(d.todaySales.total) || 0 : 0;
+    const todayPurchases = d.todayPurchases ? Number(d.todayPurchases.total) || 0 : 0;
+
+    const fade = (i) => (reduce ? {} : {
+        initial: { opacity: 0, y: 10 },
+        animate: { opacity: 1, y: 0 },
+        transition: { duration: 0.32, delay: i * 0.05, ease: 'easeOut' }
+    });
+
+    return (
+        <div className="pulse-grid">
+            <motion.button type="button" className="pulse-card tone-sky" onClick={() => go('milk')} {...fade(0)}>
+                <span className="pulse-top">
+                    <span className="pulse-title">Milk litres today</span>
+                    <span className="kpi-icon"><Milk size={17} strokeWidth={1.9} /></span>
+                </span>
+                <CountUp className="pulse-figure" value={Number(today.total_liters) || 0} format={(v) => `${num(v, 1)} L`} />
+                <span className="pulse-sub">Cow {num(cow, 1)} L · Buffalo {num(buffalo, 1)} L</span>
+                <span className="pulse-sub">Morning {num(morning, 1)} L · Evening {num(evening, 1)} L</span>
+                <DeltaNote cur={Number(today.total_liters) || 0} prev={yesterday.total_liters} />
+            </motion.button>
+
+            <motion.button type="button" className="pulse-card tone-amber" onClick={() => go('lab')} {...fade(1)}>
+                <span className="pulse-top">
+                    <span className="pulse-title">Milk quality today</span>
+                    <span className="kpi-icon"><FlaskConical size={17} strokeWidth={1.9} /></span>
+                </span>
+                <span className="quality-row">
+                    <span className="quality-item">
+                        <span className="quality-label">FAT %</span>
+                        <CountUp className="pulse-figure sm" value={qToday.avg_fat == null ? 0 : qToday.avg_fat}
+                            format={(v) => (qToday.avg_fat == null ? '—' : `${num(v, 2)}%`)} />
+                    </span>
+                    <span className="quality-item">
+                        <span className="quality-label">SNF %</span>
+                        <CountUp className="pulse-figure sm" value={qToday.avg_snf == null ? 0 : qToday.avg_snf}
+                            format={(v) => (qToday.avg_snf == null ? '—' : `${num(v, 2)}%`)} />
+                    </span>
+                </span>
+                <span className="pulse-sub">Weighted by litres today</span>
+                <span className="pulse-sub">
+                    Yesterday FAT {qYesterday.avg_fat != null ? `${num(qYesterday.avg_fat, 2)}%` : '—'}
+                    {' · '}SNF {qYesterday.avg_snf != null ? `${num(qYesterday.avg_snf, 2)}%` : '—'}
+                </span>
+            </motion.button>
+
+            <motion.button type="button" className="pulse-card tone-indigo" onClick={() => go('sales')} {...fade(2)}>
+                <span className="pulse-top">
+                    <span className="pulse-title">Sales today</span>
+                    <span className="kpi-icon"><ShoppingCart size={17} strokeWidth={1.9} /></span>
+                </span>
+                <CountUp className="pulse-figure" value={todaySales} format={money} />
+                <span className="pulse-sub">This month {money(totals.sales || 0)}</span>
+                <span className="pulse-sub">Invoices dated today</span>
+            </motion.button>
+
+            <motion.button type="button" className="pulse-card tone-emerald" onClick={() => go('purchases')} {...fade(3)}>
+                <span className="pulse-top">
+                    <span className="pulse-title">Purchases today</span>
+                    <span className="kpi-icon"><Package size={17} strokeWidth={1.9} /></span>
+                </span>
+                <CountUp className="pulse-figure" value={todayPurchases} format={money} />
+                <span className="pulse-sub">This month {money(totals.purchases || 0)}</span>
+                <span className="pulse-sub">Purchase bills dated today</span>
+            </motion.button>
+
+            <motion.button type="button" className="pulse-card tone-emerald" onClick={() => go('cash')} {...fade(4)}>
+                <span className="pulse-top">
+                    <span className="pulse-title">Cash &amp; bank</span>
+                    <span className="kpi-icon"><Wallet size={17} strokeWidth={1.9} /></span>
+                </span>
+                <span className="pulse-line">
+                    <span>Cash in hand</span>
+                    <b className={cash != null && cash < 0 ? 'is-neg' : ''}>{cash == null ? '—' : money(cash)}</b>
+                </span>
+                <span className="pulse-line">
+                    <span>Bank balance</span>
+                    <b className={bank != null && bank < 0 ? 'is-neg' : ''}>{bank == null ? '—' : money(bank)}</b>
+                </span>
+                <span className="pulse-sub">Total liquid {cashBank ? money((cash || 0) + (bank || 0)) : '—'}</span>
+            </motion.button>
+
+            <motion.button type="button" className={`pulse-card tone-${profitToday >= 0 ? 'emerald' : 'rose'}`} onClick={() => go('profit-loss')} {...fade(5)}>
+                <span className="pulse-top">
+                    <span className="pulse-title">Net profit today</span>
+                    <span className="kpi-icon"><TrendingUp size={17} strokeWidth={1.9} /></span>
+                </span>
+                <CountUp className={`pulse-figure ${profitToday < 0 ? 'is-neg' : ''}`} value={profitToday} format={money} />
+                <span className="pulse-sub">This month {money(totals.net_profit || 0)}</span>
+                <span className="pulse-sub">{monthLabel} to date · same P&amp;L engine</span>
+            </motion.button>
+
+            <motion.div className="pulse-card tone-amber alerts-card" {...fade(6)}>
+                <span className="pulse-top">
+                    <span className="pulse-title">Alerts {alerts.length > 0 ? `(${alerts.length})` : ''}</span>
+                    <span className="kpi-icon">{alerts.length > 0 ? <Bell size={17} strokeWidth={1.9} /> : <CheckCircle2 size={17} strokeWidth={1.9} />}</span>
+                </span>
+                {alerts.length === 0 ? (
+                    <span className="pulse-ok"><CheckCircle2 size={14} /> No alerts today</span>
+                ) : (
+                    <ul className="alert-list">
+                        {alerts.slice(0, 4).map((al) => (
+                            <li key={al.key}>
+                                <button type="button" className="alert-row" onClick={() => go(al.page)}>
+                                    <AlertTriangle size={13} className={`alert-ico ${al.tone || 'amber'}`} />
+                                    <span className="alert-text">{al.text}</span>
+                                    {al.amount != null && <span className="alert-amt">{money(al.amount)}</span>}
+                                </button>
+                            </li>
+                        ))}
+                        {alerts.length > 4 && <li className="alert-more">+{alerts.length - 4} more</li>}
+                    </ul>
+                )}
+            </motion.div>
         </div>
     );
 }
@@ -412,7 +544,9 @@ export default function Dashboard() {
                 {kpis.map((kpi, i) => <KpiCard key={kpi.key} kpi={kpi} index={i} />)}
             </div>
 
-            <TodayStrip d={d} milk={milk} today={today} />
+            <DailyPulse d={d} milk={milk} a={a} monthLabel={monthLabel} />
+
+            <MilkTrendChart daily={a.daily} />
 
             <div className="dash-grid dash-grid-main">
                 <RevenueChart daily={a.daily} />

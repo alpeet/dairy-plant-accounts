@@ -305,10 +305,32 @@ function deleteMilkCollection(db, id, changedBy = null) {
 
 // Exact AD → BS conversion (stored dates are BS dates)
 const { adToBS, todayBSDate } = require('../excel-import');
+const bs = require('../bs-calendar');
+
+/** Litres-weighted FAT / SNF for one BS date (null when no reading exists). */
+function weightedQuality(db, date) {
+    if (!date) return { avg_fat: null, avg_snf: null, fat_liters: 0, snf_liters: 0 };
+    const q = db.prepare(
+        `SELECT
+            COALESCE(SUM(CASE WHEN fat_percent IS NOT NULL AND fat_percent > 0 THEN fat_percent * quantity_liters ELSE 0 END), 0) AS fat_w,
+            COALESCE(SUM(CASE WHEN fat_percent IS NOT NULL AND fat_percent > 0 THEN quantity_liters ELSE 0 END), 0) AS fat_l,
+            COALESCE(SUM(CASE WHEN snf_percent IS NOT NULL AND snf_percent > 0 THEN snf_percent * quantity_liters ELSE 0 END), 0) AS snf_w,
+            COALESCE(SUM(CASE WHEN snf_percent IS NOT NULL AND snf_percent > 0 THEN quantity_liters ELSE 0 END), 0) AS snf_l
+           FROM milk_collections WHERE date = ?`
+    ).get(date);
+    const r2 = (v) => Math.round((Number(v) + Number.EPSILON) * 100) / 100;
+    return {
+        avg_fat: q.fat_l > 0 ? r2(q.fat_w / q.fat_l) : null,
+        avg_snf: q.snf_l > 0 ? r2(q.snf_w / q.snf_l) : null,
+        fat_liters: r2(q.fat_l),
+        snf_liters: r2(q.snf_l)
+    };
+}
 
 function getMilkSummary(db, { date } = {}) {
     const today = date || todayBSDate();
     const bsMonthPrefix = today.slice(0, 7);
+    const yesterday = bs.addBSDays(today, -1);
     // "Last 7 days" boundary: convert the AD date 7 days ago to BS (exact)
     const weekAgoAD = new Date(Date.now() - 7 * 86400000).toISOString().split('T')[0];
     const weekAgoBS = adToBS(weekAgoAD) || weekAgoAD;
@@ -343,14 +365,24 @@ function getMilkSummary(db, { date } = {}) {
         "SELECT COALESCE(SUM(amount), 0) as total FROM milk_collections WHERE status IN ('pending', 'processed')"
     ).get();
 
+    const yesterdayTotal = db.prepare(
+        "SELECT COALESCE(SUM(quantity_liters), 0) as total_liters, COALESCE(SUM(amount), 0) as total_amount, COUNT(*) as collection_count FROM milk_collections WHERE date = ?"
+    ).get(yesterday);
+
     return {
         todayTotal,
+        yesterdayTotal,
         typeBreakdown,
         shiftBreakdown,
         weeklyTotal,
         monthlyTotal,
         topFarmers,
-        pendingDue: pendingDue ? pendingDue.total : 0
+        pendingDue: pendingDue ? pendingDue.total : 0,
+        // Litres-weighted quality averages — never a simple average of rows.
+        quality: {
+            today: weightedQuality(db, today),
+            yesterday: weightedQuality(db, yesterday)
+        }
     };
 }
 

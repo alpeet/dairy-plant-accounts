@@ -1,6 +1,7 @@
 import { motion, useReducedMotion } from 'motion/react';
 import { TrendingUp, TrendingDown, Minus, ArrowUpRight } from 'lucide-react';
 import { money, pctDelta } from '../format';
+import CountUp from './CountUp';
 
 export default function KpiCard({ kpi, index = 0 }) {
     const reduce = useReducedMotion();
@@ -27,7 +28,7 @@ export default function KpiCard({ kpi, index = 0 }) {
                 <span className="kpi-title">{kpi.label}</span>
                 <span className="kpi-icon"><Icon size={17} strokeWidth={1.9} /></span>
             </span>
-            <span className="kpi-figure">{money(kpi.value)}</span>
+            <CountUp className="kpi-figure" value={kpi.value} format={money} />
             <span className="kpi-bottom">
                 <span className={`kpi-badge ${tone}`}>
                     <TrendIcon size={12} strokeWidth={2.4} />

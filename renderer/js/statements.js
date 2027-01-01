@@ -220,16 +220,33 @@ async function generateStatement() {
     if (range.error) { showToast(range.error, 'error'); return; }
 
     pendingStatementRequest = true;
-    const result = await window.api.getPartyStatement({
-        party_id: parseInt(partyId), from_date: range.from, to_date: range.to,
-        transaction_type: document.getElementById('stTxnType')?.value || undefined,
-        source: document.getElementById('stSource')?.value || undefined,
-        reference: document.getElementById('stRef')?.value || undefined,
-        milk_type: document.getElementById('stMilkType')?.value || undefined,
-        shift: document.getElementById('stShift')?.value || undefined
-    });
+    let result;
+    try {
+        result = await window.api.getPartyStatement({
+            party_id: parseInt(partyId), from_date: range.from, to_date: range.to,
+            transaction_type: document.getElementById('stTxnType')?.value || undefined,
+            source: document.getElementById('stSource')?.value || undefined,
+            reference: document.getElementById('stRef')?.value || undefined,
+            milk_type: document.getElementById('stMilkType')?.value || undefined,
+            shift: document.getElementById('stShift')?.value || undefined
+        });
+    } catch (err) {
+        // Never leave the screen silently empty: show the real error.
+        result = { success: false, error: (err && err.message) ? err.message : String(err) };
+    }
     pendingStatementRequest = false;
-    if (!result.success) { showToast(result.error, 'error'); return; }
+    if (!result || !result.success || !result.data || !Array.isArray(result.data.entries)) {
+        const msg = (result && result.error) || 'Statement could not be loaded';
+        showToast(msg, 'error');
+        const box = document.getElementById('statementResult');
+        if (box) {
+            box.innerHTML = `<div style="padding:30px;text-align:center;color:#b91c1c;background:#fdecec;border:1px solid #f5c2c2;border-radius:8px">
+                <strong>${escapeHtml(msg)}</strong>
+                <div style="margin-top:6px;font-size:12px;color:#7f1d1d">${rl('Check the party and the date range, then try again.', 'पार्टी र मिति जाँच गरेर फेरि प्रयास गर्नुहोस्।')}</div>
+            </div>`;
+        }
+        return;
+    }
 
     window._lastStatement = result.data;
     renderStatementResult(result.data);
@@ -457,9 +474,13 @@ function statementColumnState(data) {
     const kind = statementPartyKind(data);
     const saved = statementColumnPrefs()[kind] || {};
     const all = STATEMENT_COLUMN_DEFS().map(c => c.key);
-    const visible = Array.isArray(saved.visible)
+    const savedVisible = Array.isArray(saved.visible)
         ? saved.visible.filter(k => all.includes(k)).sort((a, b) => all.indexOf(a) - all.indexOf(b))
-        : statementDefaultColumns(kind);
+        : [];
+    // Saved preferences from an older version (or a cleaned storage) can leave
+    // an empty column list, which would draw a blank table. Fall back to the
+    // defaults instead of hiding every column.
+    const visible = savedVisible.length ? savedVisible : statementDefaultColumns(kind);
     return { kind, visible, compact: !!saved.compact, all };
 }
 
@@ -815,7 +836,8 @@ function renderStatementResult(data) {
 
     const cols = statementVisibleColumns(data);
     const colCount = cols.length;
-    const rows = data.entries.map((e, i) => {
+    const entries = Array.isArray(data.entries) ? data.entries : [];
+    const rows = entries.map((e, i) => {
         const page = STATEMENT_MODULE_PAGES[String(e.reference_type || '').toLowerCase()] || '';
         const detailId = `stDetail${i}`;
         const cells = statementQtyCells(e);
@@ -908,7 +930,7 @@ function renderStatementResult(data) {
                 <tbody>
                     ${statementOpeningRowHtml(cols, data)}
                     ${rows}
-                    ${data.entries.length === 0 ? `<tr><td colspan="${colCount}" style="text-align:center;padding:30px;color:var(--text-light)">${rl('No transactions match this period and filter', 'यो अवधि र फिल्टरमा कुनै लेनदेन छैन')}</td></tr>` : ''}
+                    ${entries.length === 0 ? `<tr><td colspan="${colCount}" style="text-align:center;padding:30px;color:var(--text-light)">${rl('No transactions match this period and filter', 'यो अवधि र फिल्टरमा कुनै लेनदेन छैन')}</td></tr>` : ''}
                 </tbody>
                 <tfoot>
                     ${statementTotalRowHtml(cols, data)}

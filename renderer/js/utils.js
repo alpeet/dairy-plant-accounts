@@ -326,24 +326,46 @@ async function printHTML(html, opts = {}) {
         } catch(e) {}
     }
 
-    // Use hidden iframe for printing (avoids popup blocker)
+    html = moveTotalsIntoBody(html);
+    const printDoc = '<html><head><title>Print</title>'
+        + '<style>' + PRINT_CSS + `@page { size: ${paperSize}${opts.orientation ? ' ' + opts.orientation : ''}; }` + '</style>'
+        + '</head><body>' + html + '</body></html>';
+
+    // Open a small popup window (allowed by the Electron shell). Printing a
+    // hidden iframe can produce a blank page on Windows, so the popup is the
+    // primary path and the iframe is only a fallback when the popup is blocked.
+    let win = null;
+    try { win = window.open('', '_blank', 'width=900,height=700'); } catch (e) { win = null; }
+    if (win && win.document) {
+        try {
+            win.document.open();
+            win.document.write(printDoc);
+            win.document.close();
+            win.onafterprint = () => { try { win.close(); } catch (e) { /* already closed */ } };
+            setTimeout(() => {
+                try {
+                    win.focus();
+                    win.print();
+                } catch (e) {
+                    showToast('Print failed. Please try again.', 'error');
+                }
+            }, 600);
+            return;
+        } catch (e) { /* fall through to iframe */ }
+    }
+
+    // Fallback: off-screen iframe (not visibility:hidden) so the print engine
+    // still lays out the page.
     let iframe = document.getElementById('print-iframe');
     if (!iframe) {
         iframe = document.createElement('iframe');
         iframe.id = 'print-iframe';
-        iframe.style.cssText = 'position:fixed;top:0;left:0;width:0;height:0;border:none;visibility:hidden;';
+        iframe.style.cssText = 'position:fixed;top:0;left:-10000px;width:800px;height:600px;border:none;';
         document.body.appendChild(iframe);
     }
     const doc = iframe.contentDocument || iframe.contentWindow.document;
     doc.open();
-    html = moveTotalsIntoBody(html);
-    doc.write('<html><head><title>Print</title>');
-    doc.write('<style>');
-    doc.write(PRINT_CSS);
-    doc.write(`@page { size: ${paperSize}${opts.orientation ? ' ' + opts.orientation : ''}; }`);
-    doc.write('</style></head><body>');
-    doc.write(html);
-    doc.write('</body></html>');
+    doc.write(printDoc);
     doc.close();
     // Wait for content to render, then trigger print
     setTimeout(() => {

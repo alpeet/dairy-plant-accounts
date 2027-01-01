@@ -172,6 +172,39 @@ function getDashboard(db) {
         advances = null;
     }
 
+    // ── Alerts ──
+    // Short, read-only list built from data already loaded above. Each alert
+    // links to the module where it can be fixed.
+    const alerts = [];
+    if (lowStock && lowStock.length) {
+        alerts.push({
+            key: 'low_stock',
+            text: `${lowStock.length} item(s) at or below reorder level`,
+            count: lowStock.length,
+            page: 'stock',
+            tone: 'amber'
+        });
+    }
+    try {
+        const cb = accounting.getCashBankPosition(db);
+        if (Number(cb.cash.balance) < 0) {
+            alerts.push({ key: 'cash_negative', text: 'Cash in hand is negative', amount: cb.cash.balance, page: 'cash', tone: 'rose' });
+        }
+        if (Number(cb.bank.balance) < 0) {
+            alerts.push({ key: 'bank_negative', text: 'Bank balance is negative', amount: cb.bank.balance, page: 'bank', tone: 'rose' });
+        }
+    } catch (e) { /* position unavailable — no cash/bank alert */ }
+    if (advances && Number(advances.overdue) > 0.005) {
+        alerts.push({
+            key: 'advance_overdue',
+            text: 'Advances overdue (7+ days)',
+            amount: advances.overdue,
+            count: advances.open_advances,
+            page: 'advances',
+            tone: 'amber'
+        });
+    }
+
     return {
         todaySales,
         todayPurchases,
@@ -226,6 +259,8 @@ function getDashboard(db) {
         pdc,
         // Advance recovery control — outstanding + 7/30/60/90+ ageing.
         advances,
+        // Short alert list for the dashboard screen (read-only).
+        alerts,
         // Chart / KPI aggregates for the dashboard screen (read-only).
         analytics: buildAnalytics(db, today, recentSales, recentPurchases)
     };
@@ -315,11 +350,27 @@ function buildAnalytics(db, today, recentSales, recentPurchases) {
     );
     const salesByDate = totalsByDate('sales');
     const purchasesByDate = totalsByDate('purchases');
-    const daily = dates.map((date) => ({
-        date,
-        sales: round2(salesByDate.get(date) || 0),
-        purchases: round2(purchasesByDate.get(date) || 0)
-    }));
+    // Milk litres and litres-weighted FAT per day for the intake trend chart.
+    const milkByDate = new Map(
+        db.prepare(
+            `SELECT date, COALESCE(SUM(quantity_liters), 0) AS liters,
+                    COALESCE(SUM(CASE WHEN fat_percent > 0 THEN fat_percent * quantity_liters ELSE 0 END), 0) AS fat_w,
+                    COALESCE(SUM(CASE WHEN fat_percent > 0 THEN quantity_liters ELSE 0 END), 0) AS fat_l
+               FROM milk_collections
+              WHERE date >= ? AND date <= ? AND date LIKE '____-__-__'
+              GROUP BY date`
+        ).all(start, today).map((r) => [r.date, r])
+    );
+    const daily = dates.map((date) => {
+        const m = milkByDate.get(date);
+        return {
+            date,
+            sales: round2(salesByDate.get(date) || 0),
+            purchases: round2(purchasesByDate.get(date) || 0),
+            milk_liters: round2(m ? m.liters : 0),
+            milk_fat: m && m.fat_l > 0 ? round2(m.fat_w / m.fat_l) : null
+        };
+    });
 
     // Expense heads straight from the P&L breakdown — never re-derived here.
     const heads = [

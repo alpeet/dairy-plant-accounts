@@ -546,6 +546,83 @@ body {
 .today-label { font-size: 10.5px; color: #94a3b8; font-weight: 550; }
 .today-value { font-size: 13px; font-weight: 650; color: #0f172a; font-variant-numeric: tabular-nums; }
 
+/* Daily dairy pulse cards */
+.pulse-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.pulse-card {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 15px 16px;
+    background: #fff;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+    text-align: left;
+    font-family: var(--font);
+    cursor: pointer;
+    transition: box-shadow 0.16s ease, border-color 0.16s ease;
+}
+.pulse-card:hover { box-shadow: var(--shadow-hover); border-color: var(--border-strong); }
+.pulse-card:focus-visible { outline: none; box-shadow: var(--ring); }
+.pulse-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.pulse-title { font-size: 12px; font-weight: 600; color: #64748b; letter-spacing: 0.01em; }
+.pulse-figure {
+    font-size: 22px;
+    font-weight: 650;
+    letter-spacing: -0.02em;
+    color: #0f172a;
+    line-height: 1.15;
+    font-variant-numeric: tabular-nums;
+}
+.pulse-figure.sm { font-size: 18px; }
+.pulse-figure.is-neg, .pulse-line b.is-neg { color: #dc2626; }
+.pulse-sub { font-size: 11.5px; color: #94a3b8; line-height: 1.35; }
+.pulse-line { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; font-size: 12.5px; color: #475569; }
+.pulse-line span, .pulse-line b { white-space: nowrap; }
+.pulse-line b { font-size: 13px; font-weight: 650; color: #0f172a; font-variant-numeric: tabular-nums; }
+.pulse-delta {
+    align-self: flex-start;
+    margin-top: 2px;
+    padding: 2px 6px;
+    border-radius: 6px;
+    font-size: 11px;
+    font-weight: 650;
+    background: #f1f5f9;
+    color: #64748b;
+    font-variant-numeric: tabular-nums;
+}
+.pulse-delta.up { background: #e7f7f0; color: #0b7a4c; }
+.pulse-delta.down { background: #fdecec; color: #b91c1c; }
+.quality-row { display: flex; gap: 18px; }
+.quality-item { display: flex; flex-direction: column; gap: 1px; }
+.quality-label { font-size: 10.5px; font-weight: 600; color: #94a3b8; letter-spacing: 0.02em; }
+.alerts-card { grid-column: span 2; cursor: default; }
+.alerts-card:hover { box-shadow: var(--shadow); border-color: var(--border); }
+.alert-list { list-style: none; margin: 2px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.alert-row {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    width: 100%;
+    padding: 5px 6px;
+    border: 0;
+    border-radius: 7px;
+    background: #f8fafc;
+    font-family: var(--font);
+    font-size: 12px;
+    color: #334155;
+    text-align: left;
+    cursor: pointer;
+}
+.alert-row:hover { background: #f1f5f9; }
+.alert-ico { flex-shrink: 0; color: #b45309; }
+.alert-ico.rose { color: #dc2626; }
+.alert-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.alert-amt { font-weight: 650; font-variant-numeric: tabular-nums; color: #0f172a; white-space: nowrap; }
+.alert-more { font-size: 11px; color: #94a3b8; padding-left: 6px; }
+.pulse-ok { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: #0b7a4c; padding: 6px 0; }
+
 .dash-grid { display: grid; gap: 14px; align-items: start; }
 .dash-grid-main { grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); }
 .dash-grid-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
@@ -641,6 +718,12 @@ body {
 .chart-axis { fill: #94a3b8; font-size: 10.5px; font-family: var(--font); font-variant-numeric: tabular-nums; }
 .chart-line-sales { stroke: #4f46e5; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .chart-line-purchases { stroke: #94a3b8; stroke-width: 1.8; stroke-dasharray: 4 4; stroke-linecap: round; }
+.chart-bar { fill: #bae6fd; }
+.chart-bar.is-on { fill: #38bdf8; }
+.chart-line-fat { stroke: #f59e0b; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.chart-dot-fat { fill: #fff; stroke: #f59e0b; stroke-width: 2; }
+.dot-milk { background: #0ea5e9; }
+.dot-fat { background: #f59e0b; }
 .chart-guide { stroke: #cbd5e1; stroke-width: 1; stroke-dasharray: 3 3; }
 .chart-dot { fill: #fff; stroke: #4f46e5; stroke-width: 2; }
 .chart-tip {
@@ -918,6 +1001,7 @@ body {
 
 @media (max-width: 1200px) {
     .kpi-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .pulse-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .dash-grid-main { grid-template-columns: minmax(0, 1fr); }
     .today-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
@@ -959,6 +1043,8 @@ body {
 
 @media (max-width: 640px) {
     .kpi-row { grid-template-columns: minmax(0, 1fr); }
+    .pulse-grid { grid-template-columns: minmax(0, 1fr); }
+    .alerts-card { grid-column: auto; }
     .today-strip { grid-template-columns: minmax(0, 1fr); }
     .sk-row { grid-template-columns: minmax(0, 1fr); }
     .dash-toolbar-actions { width: 100%; }
