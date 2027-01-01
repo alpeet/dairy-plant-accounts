@@ -407,6 +407,18 @@ function performCleanup(db, opts = {}) {
     } catch (e) { /* location diagnostics are optional */ }
 
     // ── Wipe, atomically ──
+    // Issued documents are guarded by delete-blocking triggers. A Fresh Start
+    // / Handover Reset is an explicit, backup-anchored wipe of the whole book,
+    // so the guards are lifted for this wipe only and put back straight after.
+    // Leaving them on made the whole reset fail and roll back.
+    const deleteGuards = ['sales_block_delete_issued', 'purchases_block_delete_issued', 'payments_block_delete_numbered'];
+    const guardSql = [];
+    for (const name of deleteGuards) {
+        try {
+            const row = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = ?").get(name);
+            if (row && row.sql) { guardSql.push(row.sql); db.exec(`DROP TRIGGER ${name}`); }
+        } catch (e) { /* trigger absent or not readable — nothing to lift */ }
+    }
     try {
         const wipe = db.transaction(() => {
             // Detach FKs from wiped tables into KEPT tables (e.g. users → routes)
@@ -465,6 +477,8 @@ function performCleanup(db, opts = {}) {
         wipe();
     } catch (err) {
         return { success: false, error: `The reset failed and was rolled back — your data is unchanged. (${err.message})` };
+    } finally {
+        for (const sql of guardSql) { try { db.exec(sql); } catch (e) { /* recreated on next startup */ } }
     }
 
     // ── PROOF: re-read the database and confirm nothing came back ──
