@@ -2503,7 +2503,7 @@ function importCashDemonSheet(db, data, { log }) {
 
 const TRANSACTIONAL_TABLES = [
     'ledger_entries', 'stock_movements', 'sales_items', 'sales',
-    'purchase_items', 'purchases', 'payments', 'milk_collections',
+    'purchase_items', 'purchases', 'payments', 'milk_collections', 'milk_statement_links',
     'petty_cash', 'salary_records', 'vehicle_expenses', 'other_expenses',
     'cash_deposits', 'denomination_counts', 'partner_capital',
     'production_batches', 'production_inputs', 'production_outputs',
@@ -3276,13 +3276,36 @@ function runExcelImport(db, excelPath, opts = {}) {
 
     if (mode === 'fresh') {
         log('\n  🗑️  Clearing existing transactional data...');
-        db.transaction(() => {
-            for (const t of TRANSACTIONAL_TABLES) {
-                try { db.prepare(`DELETE FROM ${t}`).run(); } catch (e) { /* table may not exist */ }
-            }
-            db.prepare('UPDATE parties SET opening_balance = 0').run();
-            db.prepare('UPDATE products SET opening_stock = 0').run();
-        })();
+        // Issued documents are guarded by delete-blocking triggers. A fresh
+        // re-import is an explicit admin action that clears all transactional
+        // history before re-reading the workbook, so the three guards are
+        // lifted for this clear only and put back straight after. Leaving
+        // them on made the clear fail silently (the catch below) and the
+        // re-import then left party statements showing only payment rows.
+        const deleteGuards = ['sales_block_delete_issued', 'purchases_block_delete_issued', 'payments_block_delete_numbered'];
+        const guardSql = [];
+        for (const name of deleteGuards) {
+            try {
+                const row = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = ?").get(name);
+                if (row && row.sql) { guardSql.push(row.sql); db.exec(`DROP TRIGGER ${name}`); }
+            } catch (e) { /* trigger absent or not readable — nothing to lift */ }
+        }
+        try {
+            db.transaction(() => {
+                for (const t of TRANSACTIONAL_TABLES) {
+                    try { db.prepare(`DELETE FROM ${t}`).run(); } catch (e) {
+                        // A table that cannot be cleared (e.g. a trigger still on)
+                        // must be said out loud: a silent partial clear is what
+                        // hid the milk rows from the statement.
+                        log(`  ⚠️  Could not clear ${t}: ${e.message}`);
+                    }
+                }
+                db.prepare('UPDATE parties SET opening_balance = 0').run();
+                db.prepare('UPDATE products SET opening_stock = 0').run();
+            })();
+        } finally {
+            for (const sql of guardSql) { try { db.exec(sql); } catch (e) { /* recreated on next startup */ } }
+        }
         log('  ✅ Transactional data cleared');
     }
 
